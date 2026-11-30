@@ -1,5 +1,6 @@
 pub mod acp;
 mod background_banner;
+pub mod bots;
 mod cancel;
 pub mod command_specifications;
 pub mod commands;

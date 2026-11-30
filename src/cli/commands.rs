@@ -288,6 +288,7 @@ pub async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Subagents(args) => run_subagents(args),
         Commands::CheckConfig(args) => run_check_config(args),
         Commands::GmailAuth(args) => crate::cli::gmail_auth::run_gmail_auth(args).await,
+        Commands::Bots(args) => crate::cli::bots::run_bots(args).await,
     }
 }
 

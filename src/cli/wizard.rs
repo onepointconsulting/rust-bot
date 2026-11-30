@@ -727,7 +727,7 @@ pub struct WebUiUser {
 }
 
 /// Ask for the first web UI user's email, password (masked) and role.
-fn prompt_first_web_ui_user() -> Result<WebUiUser, CliError> {
+pub(crate) fn prompt_first_web_ui_user() -> Result<WebUiUser, CliError> {
     let email = Text::new("Enter user email for login")
         .with_help_message("e.g. user@example.com")
         .with_validator(|email: &str| {
@@ -740,9 +740,21 @@ fn prompt_first_web_ui_user() -> Result<WebUiUser, CliError> {
         .prompt()?
         .trim()
         .to_string();
-    // Masked + confirmed so the plaintext password is never echoed. Storage is
-    // Argon2id only — see hash_password / users.json below.
-    let password = Password::new("Enter user password for login")
+    let password = prompt_login_password()?;
+    let role = prompt_user_role()?;
+    Ok(WebUiUser {
+        email,
+        password,
+        role,
+    })
+}
+
+/// Ask for a web UI login password.
+///
+/// Masked + confirmed so the plaintext password is never echoed. Storage is
+/// Argon2id only — see [`register_web_ui_user`].
+pub(crate) fn prompt_login_password() -> Result<String, CliError> {
+    Ok(Password::new("Enter user password for login")
         .with_help_message("Hidden as you type; stored as an Argon2id hash, never in plaintext")
         .with_validator(|password: &str| {
             if password.is_empty() {
@@ -751,13 +763,7 @@ fn prompt_first_web_ui_user() -> Result<WebUiUser, CliError> {
                 Ok(Validation::Valid)
             }
         })
-        .prompt()?;
-    let role = prompt_user_role()?;
-    Ok(WebUiUser {
-        email,
-        password,
-        role,
-    })
+        .prompt()?)
 }
 
 /// Mint a web UI token for `user`, store the user in `users.json` in the instance folder, and
@@ -774,17 +780,41 @@ pub(crate) fn register_first_web_ui_user(
     user: WebUiUser,
 ) -> Result<(), CliError> {
     let users_file = layout.host_path(&["users.json"]);
-    let minted = generate_jwt_token(
+    register_web_ui_user(
+        &users_file,
         private_key_host_path,
-        config.api.jwt.iss.clone(),
-        websocket.jwt.aud.clone(),
+        &config.api.jwt.iss,
+        &websocket.jwt.aud,
+        user,
+    )?;
+    config.api.users_file = layout
+        .config_path_for_written(users_file.clone())
+        .map_err(CliError::Other)?;
+    eprintln!("Wrote users file: {}", users_file.display());
+    Ok(())
+}
+
+/// Add `user` to the users file at `users_file` (created when missing), with an
+/// Argon2id password hash and a web UI token signed with `private_key_path`
+/// for issuer `iss` and audience `aud`. Fails if a user with the same email
+/// already exists.
+pub(crate) fn register_web_ui_user(
+    users_file: &Path,
+    private_key_path: &Path,
+    iss: &str,
+    aud: &str,
+    user: WebUiUser,
+) -> Result<(), CliError> {
+    let minted = generate_jwt_token(
+        private_key_path,
+        iss,
+        aud,
         "webui",
         DEFAULT_EXPIRES_IN_MONTHS,
         Some(user.email.clone()),
         Some(user.role),
     )?;
-
-    let mut registry = JsonUserRegistry::open(users_file.clone())?;
+    let mut registry = JsonUserRegistry::open(users_file.to_path_buf())?;
     registry
         .register_user(&User {
             email: user.email,
@@ -793,11 +823,6 @@ pub(crate) fn register_first_web_ui_user(
             role: user.role,
         })
         .map_err(|e| CliError::Other(e.to_string()))?;
-
-    config.api.users_file = layout
-        .config_path_for_written(users_file.clone())
-        .map_err(CliError::Other)?;
-    eprintln!("Wrote users file: {}", users_file.display());
     Ok(())
 }
 
@@ -807,7 +832,7 @@ const USER_ROLE_CHOICES: [&str; 2] = ["admin", "user"];
 
 /// Ask which role the user being created gets. Admins may change the settings
 /// and restart the bot from the web UI; plain users cannot.
-fn prompt_user_role() -> Result<UserRole, CliError> {
+pub(crate) fn prompt_user_role() -> Result<UserRole, CliError> {
     let choice = Select::new("Role of this user", USER_ROLE_CHOICES.to_vec())
         .with_help_message("admin can change settings and restart rust-bot; user cannot")
         .prompt()?;

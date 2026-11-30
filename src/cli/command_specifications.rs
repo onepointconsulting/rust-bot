@@ -153,6 +153,141 @@ pub enum Commands {
 
     /// Install a Gmail OAuth client secret and sign in to Google for the Gmail tools
     GmailAuth(GmailAuthArgs),
+
+    /// Manage Bots (isolated rust-bot instances) and serve them behind one supervisor
+    Bots(BotsArgs),
+}
+
+/// Bots root relative to the home folder (`~/.rust-bot/bots`), one component each.
+pub(crate) const HOME_BOTS_RELATIVE_PARTS: [&str; 2] = [".rust-bot", "bots"];
+
+/// The bots root under `home_dir`, or `./.rust-bot/bots` when there is no home folder.
+/// Joined part by part so the path uses the platform's separator throughout.
+pub(crate) fn bots_root_under(home_dir: Option<&std::path::Path>) -> PathBuf {
+    let base = home_dir.map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf);
+    HOME_BOTS_RELATIVE_PARTS
+        .iter()
+        .fold(base, |path, part| path.join(part))
+}
+
+/// Default `--root` of `rust-bot bots`: `~/.rust-bot/bots`.
+pub fn default_bots_root() -> PathBuf {
+    bots_root_under(home::home_dir().as_deref())
+}
+
+/// Arguments of `rust-bot bots`.
+#[derive(Debug, Parser)]
+pub struct BotsArgs {
+    /// Bots root folder: every Bot's folder plus the shared keys and users
+    #[arg(long, global = true, default_value_os_t = default_bots_root())]
+    pub root: PathBuf,
+
+    #[command(subcommand)]
+    pub command: BotsCommand,
+}
+
+/// Every `rust-bot bots` subcommand. Lifecycle commands change the disk only; a
+/// running supervisor applies the change within a few seconds.
+#[derive(Debug, Subcommand)]
+pub enum BotsCommand {
+    /// Create a Bot from a template config (enabled)
+    Create(BotsCreateArgs),
+    /// Enable a Bot, so the supervisor runs it
+    Enable(BotNameArgs),
+    /// Disable a Bot, so the supervisor stops it
+    Disable(BotNameArgs),
+    /// Move a disabled Bot to the bots root's .trash folder
+    Delete(BotNameArgs),
+    /// List the Bots on disk
+    List,
+    /// Add a web UI login shared by every Bot
+    AddUser(BotsAddUserArgs),
+    /// Print a supervisor-admin token for the lifecycle HTTP API
+    AdminToken(BotsAdminTokenArgs),
+    /// Run the supervisor: start the enabled Bots and serve them on one address
+    Serve(BotsServeArgs),
+}
+
+/// A single Bot name.
+#[derive(Debug, Parser)]
+pub struct BotNameArgs {
+    /// Bot name
+    pub name: String,
+}
+
+/// Arguments of `rust-bot bots create`.
+#[derive(Debug, Parser)]
+pub struct BotsCreateArgs {
+    /// Folder and URL name: lowercase letters, digits, '-' and '_'
+    pub name: String,
+
+    /// Display name in the roster (default: the name)
+    #[arg(long)]
+    pub title: Option<String>,
+
+    /// What the Bot is for
+    #[arg(long, default_value = "")]
+    pub description: String,
+
+    /// Copy this config.json as the template (e.g. an existing instance's)
+    #[arg(long, value_name = "CONFIG", conflicts_with = "template")]
+    pub from: Option<PathBuf>,
+
+    /// Use <root>/templates/<TEMPLATE>.json as the template
+    #[arg(long)]
+    pub template: Option<String>,
+
+    /// Fixed gateway port (default: the next free one)
+    #[arg(long)]
+    pub port: Option<u16>,
+
+    /// Switch off the template's MCP servers
+    #[arg(long)]
+    pub minimal: bool,
+
+    /// Copy this users.json into the bots root when it has none yet
+    #[arg(long, value_name = "USERS_JSON")]
+    pub users_from: Option<PathBuf>,
+}
+
+/// Arguments of `rust-bot bots add-user`.
+#[derive(Debug, Parser)]
+pub struct BotsAddUserArgs {
+    /// Login email (asked when omitted)
+    #[arg(long)]
+    pub email: Option<String>,
+
+    /// Role: admin may change a Bot's settings and restart it from the web UI
+    #[arg(long)]
+    pub role: Option<UserRole>,
+
+    /// Read the password from the first line of stdin instead of asking
+    #[arg(long)]
+    pub password_stdin: bool,
+}
+
+/// Arguments of `rust-bot bots admin-token`.
+#[derive(Debug, Parser)]
+pub struct BotsAdminTokenArgs {
+    /// Who the token is for (stored as its subject)
+    #[arg(long)]
+    pub email: String,
+
+    /// Months until the token expires
+    #[arg(long, default_value_t = DEFAULT_EXPIRES_IN_MONTHS)]
+    pub months: u32,
+}
+
+/// Arguments of `rust-bot bots serve`.
+#[derive(Debug, Parser)]
+pub struct BotsServeArgs {
+    /// Bind address; only loopback addresses are accepted
+    #[arg(long, default_value = "127.0.0.1")]
+    pub host: String,
+
+    /// Port (default: supervisor.json's, else 18790)
+    #[arg(long)]
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Parser)]
@@ -844,6 +979,117 @@ mod tests {
         };
         assert!(args.supervised);
         assert_eq!(args.port, Some(18811));
+    }
+
+    /// Parse `rust-bot bots <args...>`.
+    fn parse_bots(args: &[&str]) -> BotsArgs {
+        let command_line = ["rust-bot", "bots"].iter().chain(args.iter());
+        match Cli::try_parse_from(command_line).unwrap().command {
+            Commands::Bots(bots) => bots,
+            other => panic!("expected bots, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bots_root_defaults_under_home_and_accepts_root_after_the_subcommand() {
+        assert_eq!(
+            bots_root_under(Some(std::path::Path::new("/home/me"))),
+            std::path::Path::new("/home/me")
+                .join(".rust-bot")
+                .join("bots")
+        );
+        assert_eq!(parse_bots(&["list"]).root, default_bots_root());
+        let bots = parse_bots(&["list", "--root", "/srv/bots"]);
+        assert_eq!(bots.root, PathBuf::from("/srv/bots"));
+    }
+
+    #[test]
+    fn bots_create_parses_its_options() {
+        let bots = parse_bots(&[
+            "--root",
+            "r",
+            "create",
+            "alpha",
+            "--title",
+            "Alpha",
+            "--from",
+            "cfg.json",
+            "--port",
+            "18811",
+            "--minimal",
+            "--users-from",
+            "users.json",
+        ]);
+        let BotsCommand::Create(args) = bots.command else {
+            panic!("expected create");
+        };
+        assert_eq!(args.name, "alpha");
+        assert_eq!(args.title.as_deref(), Some("Alpha"));
+        assert_eq!(args.from, Some(PathBuf::from("cfg.json")));
+        assert_eq!(args.port, Some(18811));
+        assert!(args.minimal);
+        assert_eq!(args.users_from, Some(PathBuf::from("users.json")));
+    }
+
+    #[test]
+    fn bots_create_refuses_both_a_file_and_a_named_template() {
+        let result = Cli::try_parse_from([
+            "rust-bot",
+            "bots",
+            "create",
+            "alpha",
+            "--from",
+            "a.json",
+            "--template",
+            "t",
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn bots_lifecycle_and_token_commands_parse() {
+        assert!(matches!(
+            parse_bots(&["enable", "alpha"]).command,
+            BotsCommand::Enable(BotNameArgs { name }) if name == "alpha"
+        ));
+        assert!(matches!(
+            parse_bots(&["disable", "alpha"]).command,
+            BotsCommand::Disable(_)
+        ));
+        assert!(matches!(
+            parse_bots(&["delete", "alpha"]).command,
+            BotsCommand::Delete(_)
+        ));
+        let BotsCommand::AdminToken(token) =
+            parse_bots(&["admin-token", "--email", "a@b.c"]).command
+        else {
+            panic!("expected admin-token");
+        };
+        assert_eq!(token.email, "a@b.c");
+        assert_eq!(token.months, DEFAULT_EXPIRES_IN_MONTHS);
+        let BotsCommand::AddUser(user) = parse_bots(&[
+            "add-user",
+            "--email",
+            "u@b.c",
+            "--role",
+            "admin",
+            "--password-stdin",
+        ])
+        .command
+        else {
+            panic!("expected add-user");
+        };
+        assert_eq!(user.role, Some(UserRole::Admin));
+        assert!(user.password_stdin);
+    }
+
+    #[test]
+    fn bots_serve_defaults_to_loopback_and_the_settings_port() {
+        let BotsCommand::Serve(serve) = parse_bots(&["serve"]).command else {
+            panic!("expected serve");
+        };
+        assert_eq!(serve.host, "127.0.0.1");
+        assert_eq!(serve.port, None);
     }
 
     #[test]
