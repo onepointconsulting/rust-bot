@@ -92,7 +92,9 @@ impl From<ApiServer> for AppState {
     }
 }
 
-struct SecurityAddon;
+/// Adds the `bearerAuth` (JWT) security scheme to an OpenAPI document.
+/// Shared with the Bot supervisor's API document.
+pub(crate) struct SecurityAddon;
 
 impl Modify for SecurityAddon {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {

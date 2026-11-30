@@ -1,6 +1,13 @@
 //! Process shutdown signal handling shared by the gateway and the REST API.
 
+use std::future::Future;
 use std::time::Duration;
+
+use crate::agent::acp::stdin_pump::EofSignal;
+
+/// Name reported when a supervised gateway stops because its supervisor
+/// closed the gateway's stdin.
+pub const SUPERVISOR_STDIN_CLOSED: &str = "supervisor stdin closed";
 
 /// Convert the configured `gateway.shutdownGraceSecs` into a [`Duration`].
 pub fn grace_duration(grace_secs: u64) -> Duration {
@@ -110,6 +117,35 @@ pub async fn wait_for_shutdown_signal() -> &'static str {
     "Ctrl-C"
 }
 
+/// Wait for an OS termination signal or, for a supervised gateway, for its
+/// supervisor to close stdin. Returns the name of whichever came first.
+///
+/// Closing stdin is how a Bot supervisor stops a gateway on every platform
+/// (Windows has no SIGTERM), and it also stops the gateway if the supervisor
+/// dies. Only use this for the *first* wait: once stdin is closed it stays
+/// closed, so a "second signal forces exit" wait must use
+/// [`wait_for_shutdown_signal`] alone.
+pub async fn wait_for_shutdown_or_stdin_eof(stdin_eof: Option<&mut EofSignal>) -> &'static str {
+    first_of_signal_or_eof(wait_for_shutdown_signal(), stdin_eof).await
+}
+
+/// Race `os_signal` against an optional end-of-stdin signal.
+///
+/// Split from [`wait_for_shutdown_or_stdin_eof`] so the race can be tested
+/// without raising real OS signals.
+async fn first_of_signal_or_eof<F>(os_signal: F, stdin_eof: Option<&mut EofSignal>) -> &'static str
+where
+    F: Future<Output = &'static str>,
+{
+    match stdin_eof {
+        Some(eof) => tokio::select! {
+            name = os_signal => name,
+            _ = eof.reached() => SUPERVISOR_STDIN_CLOSED,
+        },
+        None => os_signal.await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +169,47 @@ mod tests {
         )
         .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn closed_stdin_stops_a_supervised_gateway() {
+        let mut pump = crate::agent::acp::stdin_pump::spawn_pump(std::io::Cursor::new(Vec::new()));
+        let name = tokio::time::timeout(
+            Duration::from_secs(5),
+            first_of_signal_or_eof(std::future::pending(), Some(&mut pump.eof)),
+        )
+        .await
+        .expect("closed stdin should end the wait");
+        assert_eq!(name, SUPERVISOR_STDIN_CLOSED);
+    }
+
+    #[tokio::test]
+    async fn os_signal_still_stops_a_supervised_gateway_while_stdin_is_open() {
+        let (_keep_stdin_open, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
+        let mut pump = crate::agent::acp::stdin_pump::spawn_pump(BlockingSource(receiver));
+        let name = first_of_signal_or_eof(async { "SIGTERM" }, Some(&mut pump.eof)).await;
+        assert_eq!(name, "SIGTERM");
+    }
+
+    #[tokio::test]
+    async fn unsupervised_gateway_waits_only_for_os_signals() {
+        let name = first_of_signal_or_eof(async { "Ctrl-C" }, None).await;
+        assert_eq!(name, "Ctrl-C");
+    }
+
+    /// A stdin stand-in that blocks until the test drops the sender.
+    struct BlockingSource(std::sync::mpsc::Receiver<Vec<u8>>);
+
+    impl std::io::Read for BlockingSource {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.recv() {
+                Ok(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+                Err(_) => Ok(0),
+            }
+        }
     }
 
     #[test]

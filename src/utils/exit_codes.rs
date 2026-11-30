@@ -14,6 +14,11 @@ pub const INVALID_PROVIDER: i32 = 3;
 /// A channel has an empty `allowFrom` list (must be `["*"]` or specific user IDs).
 pub const CHANNEL_ALLOW_FROM_EMPTY: i32 = 5;
 
+/// A supervised gateway (`gateway --supervised`) asks its supervisor to start it again.
+/// Used instead of re-executing itself, which would leave an unsupervised copy running.
+/// 75 is `EX_TEMPFAIL` from `sysexits.h`: "try again".
+pub const RESTART_REQUESTED: i32 = 75;
+
 /// Terminate the current process with `code`.
 pub fn exit(code: i32) -> ! {
     std::process::exit(code);

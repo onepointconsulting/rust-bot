@@ -62,6 +62,10 @@ utoipa-axum = "0.2.0"
 utoipa-swagger-ui = { version = "9.0.2", features = ["axum"] }
 axum = { version = "0.8.9", features = ["ws"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
+# Bot supervisor proxy: streaming HTTP forwarding and the upstream WebSocket
+# leg. Both are already in the tree through axum and reqwest.
+hyper-util = { version = "0.1.20", features = ["client-legacy", "http1", "tokio"] }
+tokio-tungstenite = "0.29"
 rdocx = "0.1.2"
 async-imap = { version = "0.11.2", default-features = false, features = ["runtime-tokio"] }
 tokio-native-tls = "0.3"
@@ -111,6 +115,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 tempfile = "3"
+# `ServiceExt::oneshot` for in-process router tests (already in the tree through axum).
+tower = { version = "0.5", features = ["util"] }
 # Extra rmcp features needed only for integration tests (server, macros, schemars)
 rmcp = { version = "1.6.0", features = ["server", "macros", "schemars"] }
 

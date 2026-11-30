@@ -184,6 +184,7 @@ cargo run -- generate-jwt-token --help
 | `1`  | `GENERAL_ERROR`            | Config or general CLI error                                              |
 | `3`  | `INVALID_PROVIDER`         | Invalid provider (unknown value in `agents.provider`)                    |
 | `5`  | `CHANNEL_ALLOW_FROM_EMPTY` | Channel has an empty `allowFrom` list (set `["*"]` or specific user IDs) |
+| `75` | `RESTART_REQUESTED`        | A supervised gateway (`gateway --supervised`) asks its supervisor to restart it |
 
 
 Constants live in `src/utils/exit_codes.rs`.

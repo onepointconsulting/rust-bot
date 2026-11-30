@@ -229,6 +229,26 @@ impl RunningChild {
         ))
     }
 
+    /// The child's raw stdout, for a caller that is not speaking a protocol
+    /// over it (a supervised gateway only prints logs). Only once, and not
+    /// together with [`Self::take_transport`]. Whoever takes it must keep
+    /// reading it, or the child blocks once the pipe is full.
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.stdout.take()
+    }
+
+    /// Wait until the child exits on its own, without asking it to stop.
+    ///
+    /// Cancel-safe: dropping the future leaves the child running, so it can be
+    /// raced against a stop request and followed by [`Self::shutdown`].
+    /// `None` when the exit status could not be read or a stop already began.
+    pub async fn wait(&mut self) -> Option<ExitStatus> {
+        match self.child.as_mut() {
+            Some(child) => child.status().await.ok(),
+            None => None,
+        }
+    }
+
     /// Close the child's stdin: its signal to finish up and exit.
     pub fn close_stdin(&self) {
         close_shared_stdin(&self.stdin);

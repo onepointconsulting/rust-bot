@@ -13,6 +13,7 @@ pub mod providers;
 pub mod runtime_context;
 pub mod security;
 pub mod session;
+pub mod supervisor;
 pub mod utils;
 
 // src/lib.rs (or a small version.rs)

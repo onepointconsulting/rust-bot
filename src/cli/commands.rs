@@ -1153,6 +1153,16 @@ fn open_or_empty_user_registry(users_file: &str) -> JsonUserRegistry {
 
 async fn run_gateway(args: GatewayArgs) -> Result<(), CliError> {
     init_runtime_logging(true, Some(args.verbose));
+    // Under a Bot supervisor, closing stdin means "shut down". The pump's
+    // reader is kept alive (and never read) so that anything the supervisor
+    // might write does not end the pump early and look like a close.
+    let (_supervisor_stdin_reader, mut supervisor_stdin_eof) = if args.supervised {
+        crate::utils::restart::mark_supervised();
+        let pump = crate::agent::acp::stdin_pump::spawn_pump(std::io::stdin());
+        (Some(pump.reader), Some(pump.eof))
+    } else {
+        (None, None)
+    };
     let host_override = args.host.clone();
     let port_override = args.port;
     let web_root_override = args.web_root.clone();
@@ -1715,7 +1725,7 @@ async fn run_gateway(args: GatewayArgs) -> Result<(), CliError> {
                 println!("{join_err}");
             }
         }
-        signal_name = crate::cli::shutdown::wait_for_shutdown_signal() => {
+        signal_name = crate::cli::shutdown::wait_for_shutdown_or_stdin_eof(supervisor_stdin_eof.as_mut()) => {
             let grace = crate::cli::shutdown::grace_duration(config.gateway.shutdown_grace_secs);
             println!(
                 "\n{signal_name} received, shutting down (waiting up to {}s for in-flight turns; press again to force)...",

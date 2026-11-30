@@ -1,5 +1,33 @@
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::utils::exit_codes;
+
+/// Set once when this process is a gateway started by a Bot supervisor
+/// (`gateway --supervised`). Process-wide because the restart requests come
+/// from deep inside the WebSocket runtime and the `/restart` command.
+static SUPERVISED: AtomicBool = AtomicBool::new(false);
+
+/// Record that this process runs under a Bot supervisor.
+pub fn mark_supervised() {
+    SUPERVISED.store(true, Ordering::Relaxed);
+}
+
+/// Whether this process runs under a Bot supervisor.
+pub fn is_supervised() -> bool {
+    SUPERVISED.load(Ordering::Relaxed)
+}
+
+/// The exit code a restart request uses instead of re-executing the process,
+/// or `None` when the process restarts itself.
+///
+/// A supervised gateway must not re-execute itself: on Windows that spawns a
+/// copy the supervisor does not know about, which keeps the Bot's port, while
+/// the supervisor sees its child exit. It exits and the supervisor restarts it.
+pub fn supervised_restart_exit_code(supervised: bool) -> Option<i32> {
+    supervised.then_some(exit_codes::RESTART_REQUESTED)
+}
 
 pub const RESTART_NOTIFY_CHANNEL_ENV: &str = "RUST_BOT_RESTART_NOTIFY_CHANNEL";
 pub const RESTART_NOTIFY_CHAT_ID_ENV: &str = "RUST_BOT_RESTART_NOTIFY_CHAT_ID";
@@ -35,7 +63,16 @@ pub fn consume_restart_notice_from_env() -> Option<RestartNotice> {
 }
 
 /// Restart the process, passing notice env vars to the new instance.
+///
+/// Under a Bot supervisor the process exits with
+/// [`exit_codes::RESTART_REQUESTED`] instead, and the supervisor starts it
+/// again. The "Restart completed" notice is not shown in that case, because
+/// the supervisor does not carry the notice variables over.
 pub fn restart_with_notice(channel: &str, chat_id: &str) -> std::io::Result<()> {
+    if let Some(code) = supervised_restart_exit_code(is_supervised()) {
+        log::info!("Restart requested under a supervisor; exiting with code {code}");
+        exit_codes::exit(code);
+    }
     let started_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -109,5 +146,18 @@ mod tests {
     #[test]
     fn format_restart_completed_message_without_timestamp() {
         assert_eq!(format_restart_completed_message(""), "Restart completed.");
+    }
+
+    #[test]
+    fn supervised_restart_exits_with_restart_requested() {
+        assert_eq!(
+            supervised_restart_exit_code(true),
+            Some(exit_codes::RESTART_REQUESTED)
+        );
+    }
+
+    #[test]
+    fn unsupervised_restart_re_executes_the_process() {
+        assert_eq!(supervised_restart_exit_code(false), None);
     }
 }

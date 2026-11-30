@@ -84,6 +84,13 @@ pub struct GatewayArgs {
     #[arg(long)]
     pub port: Option<u16>,
 
+    /// Run under a Bot supervisor (`rust-bot bots serve`). Closing stdin
+    /// starts a graceful shutdown, and a restart request exits with
+    /// `RESTART_REQUESTED` so the supervisor starts the gateway again, instead
+    /// of the gateway re-executing itself. Internal: set by the supervisor.
+    #[arg(long, hide = true, default_value_t = false)]
+    pub supervised: bool,
+
     /// Directory of pre-built websockets-chat static assets (`index.html`,
     /// `*.js`, `*.wasm`) to serve instead of the UI compiled into this binary.
     /// Falls back to `gateway.webRoot` in the config file, then to the
@@ -811,6 +818,32 @@ mod tests {
     fn gateway_args_web_root_defaults_to_none() {
         let args = GatewayArgs::try_parse_from(["rust-bot", "--config", "config.json"]).unwrap();
         assert_eq!(args.web_root, None);
+    }
+
+    #[test]
+    fn gateway_args_are_unsupervised_by_default() {
+        let args = GatewayArgs::try_parse_from(["rust-bot", "--config", "config.json"]).unwrap();
+        assert!(!args.supervised);
+    }
+
+    #[test]
+    fn gateway_args_parse_the_supervised_flag() {
+        let Commands::Gateway(args) = Cli::try_parse_from([
+            "rust-bot",
+            "gateway",
+            "--config",
+            "config.json",
+            "--port",
+            "18811",
+            "--supervised",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected gateway");
+        };
+        assert!(args.supervised);
+        assert_eq!(args.port, Some(18811));
     }
 
     #[test]
