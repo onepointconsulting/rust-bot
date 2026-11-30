@@ -37,6 +37,7 @@ use leptos::html::Input;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::components::bot_switcher::{BotSwitcher, BotSwitcherSelect};
 use crate::components::brand::BrandLogo;
 use crate::models::{SessionListItem, SessionSummaryPopup, WorkspaceDialogState};
 use crate::session_groups::{
@@ -1070,6 +1071,10 @@ pub fn SessionsSidebar(
     /// the "Chats" label.
     #[prop(default = false)]
     show_brand: bool,
+    /// Behind a Bot supervisor: with `show_brand`, the title becomes a
+    /// drop-down to switch to another Bot. `None` keeps the "rust-bot" title.
+    #[prop(default = None)]
+    bot_switcher: Option<BotSwitcher>,
     /// Appended to the collapse button's tooltip (e.g. the keyboard
     /// shortcut: `"Close sidebar Ctrl+B"`). `None` keeps the plain tooltip.
     #[prop(optional)]
@@ -1281,6 +1286,7 @@ pub fn SessionsSidebar(
     // `StoredValue` is `Copy`, which keeps `body` callable from both the docked
     // aside and the mobile overlay.
     let collapse_title = StoredValue::new(collapse_tooltip(collapse_hint.as_deref()));
+    let bot_switcher = StoredValue::new(bot_switcher);
 
     let body = move || {
         let search_input = NodeRef::<Input>::new();
@@ -1331,9 +1337,19 @@ pub fn SessionsSidebar(
                         view! {
                             <span class="flex min-w-0 items-center gap-2">
                                 <BrandLogo class="h-6 w-6 shrink-0" />
-                                <span class="truncate text-base font-semibold text-slate-900">
-                                    "rust-bot"
-                                </span>
+                                {match bot_switcher.get_value() {
+                                    Some(switcher) => {
+                                        view! { <BotSwitcherSelect switcher=switcher /> }.into_any()
+                                    }
+                                    None => {
+                                        view! {
+                                            <span class="truncate text-base font-semibold text-slate-900">
+                                                "rust-bot"
+                                            </span>
+                                        }
+                                            .into_any()
+                                    }
+                                }}
                             </span>
                         }
                         .into_any()

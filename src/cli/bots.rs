@@ -64,13 +64,18 @@ pub fn adopt_users_file(store: &BotStore, source: &Path) -> io::Result<UsersAdop
     Ok(UsersAdoption::Copied)
 }
 
-/// The password on the first line of `input`, without its line ending.
+/// The password on the first line of `input`, without its line ending or a
+/// leading byte-order mark (Windows PowerShell starts piped text with one
+/// when its output encoding is UTF-8: `'pw' | rust-bot bots add-user ...`).
 pub fn read_password_line(mut input: impl BufRead) -> Result<String, CliError> {
     let mut line = String::new();
     input
         .read_line(&mut line)
         .map_err(|e| CliError::Other(format!("cannot read the password from stdin: {e}")))?;
-    let password = line.trim_end_matches(['\r', '\n']).to_string();
+    let password = line
+        .trim_start_matches('\u{feff}')
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
     if password.is_empty() {
         return Err(CliError::Other(
             "the password on stdin is empty".to_string(),
@@ -299,6 +304,13 @@ mod tests {
         let password = read_password_line(io::Cursor::new("s3cret pass\r\nignored\n")).unwrap();
         assert_eq!(password, "s3cret pass");
         assert!(read_password_line(io::Cursor::new("\n")).is_err());
+    }
+
+    #[test]
+    fn a_byte_order_mark_from_powershell_is_not_part_of_the_password() {
+        let piped = b"\xef\xbb\xbfpw12345\r\n";
+        let password = read_password_line(io::Cursor::new(&piped[..])).unwrap();
+        assert_eq!(password, "pw12345");
     }
 
     #[test]

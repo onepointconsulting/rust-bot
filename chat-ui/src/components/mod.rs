@@ -1,3 +1,4 @@
+mod bot_switcher;
 mod brand;
 mod chat_input;
 mod header_menu;
@@ -8,6 +9,7 @@ mod sessions_sidebar;
 mod sessions_strip;
 mod user_account;
 
+pub use bot_switcher::{BotSwitcher, ALL_BOTS_VALUE};
 pub use brand::BrandLogo;
 pub use chat_input::ChatInput;
 pub use header_menu::ChatHeaderActions;

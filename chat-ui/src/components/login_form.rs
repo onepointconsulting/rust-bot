@@ -9,6 +9,14 @@ pub fn LoginForm(
     #[prop(into)] pending: Signal<bool>,
     on_submit: impl Fn(String, String) + 'static + Copy,
     on_minimize: impl Fn() + 'static + Copy,
+    /// `false` hides the minimize button, for a full page with nothing to
+    /// minimize to (the Bot supervisor's roster).
+    #[prop(default = true)]
+    show_minimize: bool,
+    /// Centre the form on the page instead of docking it bottom-right like
+    /// the chat widget.
+    #[prop(default = false)]
+    centered: bool,
 ) -> impl IntoView {
     let email = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
@@ -21,8 +29,15 @@ pub fn LoginForm(
         }
     };
 
+    let position = if centered {
+        "fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+    } else {
+        "fixed bottom-6 right-6"
+    };
     view! {
-        <div class="fixed bottom-6 right-6 z-50 w-[min(24rem,calc(100vw-3rem))] overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-200">
+        <div class=format!(
+            "{position} z-50 w-[min(24rem,calc(100vw-3rem))] overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-200",
+        )>
             <div class="flex items-start justify-between border-b border-slate-100 px-6 pb-0 pt-5">
                 <div>
                     <h1 class="mb-1 text-xl font-semibold text-slate-900">"Rust Bot"</h1>
@@ -33,6 +48,7 @@ pub fn LoginForm(
                     aria-label="Minimize chat"
                     title="Minimize"
                     class="-mr-2 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                    class:hidden=!show_minimize
                     on:click=move |_| on_minimize()
                 >
                     <svg

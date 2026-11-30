@@ -1,6 +1,8 @@
 //! The supervisor's HTTP server (`rust-bot bots serve`).
 //!
 //! Routes:
+//! - `POST /supervisor/v1/login`: forwarded to a running Bot's `/v1/login`,
+//!   so the roster page can sign in before it knows any Bot's name.
 //! - `GET /supervisor/v1/bots`: the roster (chat token).
 //! - `POST /supervisor/v1/bots`, `POST .../{name}/enable|disable`,
 //!   `DELETE .../{name}`: lifecycle (supervisor-admin token).
@@ -31,7 +33,9 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::api::rest::SecurityAddon;
 use crate::cli::shutdown::wait_for_shutdown_signal;
-use crate::supervisor::auth::{AuthError, bearer_token, check_admin_token, check_chat_token};
+use crate::supervisor::auth::{
+    AuthError, bearer_token, check_admin_token, check_chat_token, error_response,
+};
 use crate::supervisor::create::{TemplateSource, ensure_shared_credentials};
 use crate::supervisor::lifecycle::{self, CreateBotRequest, LifecycleError};
 use crate::supervisor::process::{BotManager, BotState};
@@ -110,6 +114,18 @@ impl SupervisorState {
     }
 }
 
+/// The port of the first enabled, running Bot in `manifests`. Any Bot can
+/// answer a login, because every Bot shares the bots root's users and keys.
+pub fn first_running_port(
+    manifests: &[BotManifest],
+    states: &std::collections::BTreeMap<String, BotState>,
+) -> Option<u16> {
+    manifests
+        .iter()
+        .find(|manifest| manifest.enabled && states.get(&manifest.name) == Some(&BotState::Running))
+        .map(|manifest| manifest.port)
+}
+
 /// One Bot in the roster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -183,10 +199,6 @@ fn state_label(state: BotState) -> &'static str {
         BotState::Failed => "failed",
         BotState::Stopped => "stopped",
     }
-}
-
-fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
 fn lifecycle_response(error: LifecycleError) -> Response {
@@ -392,6 +404,35 @@ async fn delete_bot(
     }
 }
 
+/// Sign in once for every Bot. The supervisor does not check the password
+/// itself: it forwards the request to a running Bot's `/v1/login`, whose
+/// token every Bot accepts (shared users and keys).
+#[utoipa::path(
+    post,
+    path = "/supervisor/v1/login",
+    request_body(content = serde_json::Value, description = "`{\"email\", \"password\"}`, as a Bot's `/v1/login` takes"),
+    responses(
+        (status = 200, description = "A chat token, as a Bot's `/v1/login` returns it"),
+        (status = 401, description = "Wrong email or password"),
+        (status = 503, description = "No Bot is running to check the login"),
+    ),
+    tag = "bots"
+)]
+async fn login(State(state): State<SupervisorState>, request: Request<Body>) -> Response {
+    let store = state.store.clone();
+    let manifests = tokio::task::spawn_blocking(move || store.list())
+        .await
+        .unwrap_or_default();
+    let states = state.manager.states().await;
+    match first_running_port(&manifests, &states) {
+        Some(port) => forward_http(&state.http, port, "/v1/login", request).await,
+        None => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no Bot is running, so nobody can sign in yet",
+        ),
+    }
+}
+
 /// Forward a WebSocket connection to the Bot's gateway.
 async fn bot_websocket(
     State(state): State<SupervisorState>,
@@ -421,7 +462,7 @@ async fn bot_http(
 /// Bot routes are documented by each gateway).
 #[derive(OpenApi)]
 #[openapi(
-    paths(list_bots, create_bot, enable_bot, disable_bot, delete_bot),
+    paths(login, list_bots, create_bot, enable_bot, disable_bot, delete_bot),
     components(schemas(BotSummary, CreateBotBody, BotState)),
     modifiers(&SecurityAddon),
     tags((name = "bots", description = "Bot roster and lifecycle")),
@@ -431,6 +472,7 @@ pub struct SupervisorApiDoc;
 /// The supervisor's routes.
 pub fn router(state: SupervisorState) -> Router {
     Router::new()
+        .route("/supervisor/v1/login", post(login))
         .route("/supervisor/v1/bots", get(list_bots).post(create_bot))
         .route("/supervisor/v1/bots/{name}", delete(delete_bot))
         .route("/supervisor/v1/bots/{name}/enable", post(enable_bot))
@@ -767,7 +809,56 @@ mod tests {
             .call("GET", "/bots/alpha/v1/auth/config", None, None)
             .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["error"], "Bot 'alpha' is disabled");
+        assert_eq!(body["error"]["message"], "Bot 'alpha' is disabled");
+    }
+
+    #[tokio::test]
+    async fn login_without_a_running_bot_is_unavailable() {
+        let harness = Harness::new();
+        let (status, body) = harness
+            .call(
+                "POST",
+                "/supervisor/v1/login",
+                None,
+                Some(json!({"email": "a@b.c", "password": "x"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no Bot")
+        );
+    }
+
+    #[test]
+    fn logins_go_to_the_first_enabled_running_bot() {
+        let manifest = |name: &str, port: u16, enabled: bool| BotManifest {
+            name: name.to_string(),
+            title: name.to_string(),
+            description: String::new(),
+            port,
+            enabled,
+            created_at: String::new(),
+        };
+        let manifests = [
+            manifest("alpha", 1, true),
+            manifest("beta", 2, false),
+            manifest("gamma", 3, true),
+            manifest("delta", 4, true),
+        ];
+        let states = std::collections::BTreeMap::from([
+            ("alpha".to_string(), BotState::Starting),
+            ("beta".to_string(), BotState::Running),
+            ("gamma".to_string(), BotState::Running),
+            ("delta".to_string(), BotState::Running),
+        ]);
+        assert_eq!(first_running_port(&manifests, &states), Some(3));
+        assert_eq!(
+            first_running_port(&manifests, &std::collections::BTreeMap::new()),
+            None
+        );
     }
 
     #[test]

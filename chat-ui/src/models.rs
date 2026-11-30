@@ -729,6 +729,40 @@ pub struct SessionListItem {
     pub pinned: bool,
 }
 
+/// The state in which a Bot accepts chats (see [`BotChoice::state`]).
+pub const BOT_STATE_RUNNING: &str = "running";
+
+/// One Bot behind a Bot supervisor (`rust-bot bots serve`), as its roster
+/// (`GET /supervisor/v1/bots`) lists it. Shown on the roster page and in the
+/// sessions sidebar's Bot switcher.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChoice {
+    /// URL name: the Bot's page is `/bots/<name>/`.
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// `starting`, `running`, `restarting`, `failed` or `stopped`.
+    pub state: String,
+}
+
+impl BotChoice {
+    /// Whether the Bot accepts chats right now.
+    pub fn is_running(&self) -> bool {
+        self.state == BOT_STATE_RUNNING
+    }
+
+    /// The title, or the name when the title is empty.
+    pub fn display_title(&self) -> &str {
+        if self.title.trim().is_empty() {
+            &self.name
+        } else {
+            &self.title
+        }
+    }
+}
+
 /// Content for the sessions-sidebar Summary dialog.
 ///
 /// `text` / `last_active` are `None` while the gateway reply is in flight.
@@ -970,5 +1004,17 @@ mod tests {
             ..SessionTokenUsage::default()
         };
         assert_eq!(usage.total_cost(), Some(0.03));
+    }
+
+    #[test]
+    fn bot_choices_read_the_supervisor_roster() {
+        let roster = r#"[{"name":"alpha","title":"","description":"d","enabled":true,"state":"running"},
+                         {"name":"beta","title":"Beta","enabled":false,"state":"stopped"}]"#;
+        let bots: Vec<BotChoice> = serde_json::from_str(roster).unwrap();
+        assert_eq!(bots[0].display_title(), "alpha");
+        assert!(bots[0].is_running());
+        assert_eq!(bots[1].display_title(), "Beta");
+        assert_eq!(bots[1].description, "");
+        assert!(!bots[1].is_running());
     }
 }

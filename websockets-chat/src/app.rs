@@ -21,15 +21,17 @@ use leptos::task::spawn_local;
 use uuid::Uuid;
 
 use chat_ui::api::login;
-use chat_ui::components::LoginForm;
+use chat_ui::components::{BotSwitcher, LoginForm};
 use chat_ui::models::{
-    now_rfc3339, AcpAgentSummary, ChatEntry, ImageAttachment, McpCustomServerSummary,
+    now_rfc3339, AcpAgentSummary, BotChoice, ChatEntry, ImageAttachment, McpCustomServerSummary,
     McpPresetSummary, OutgoingMessage, Role, SessionListItem, SessionSummaryPopup,
     SessionTokenUsage, SkillSummary, SpawnTaskSummary, ToolSummary, WorkspaceDialogState,
     WorkspaceDirectoryEntry,
 };
 
 use crate::api::{self, WsSender};
+use crate::bot_base::{self, BotBase};
+use crate::bot_roster::{fetch_roster, RosterProbe};
 use crate::components::{
     add_server_success_message, after_reconnect, apply_enabled, apply_mcp_server, apply_on_demand,
     apply_tool_config, dismiss_startup_warnings, insert_mcp_server, model_preset_notice,
@@ -42,11 +44,11 @@ use crate::protocol::{self, ServerEvent};
 use crate::state::{self, startup_view, ConfigFileView, ConnectionStatus, MainView, StartupView};
 use crate::storage_keys::CHAT_ID_STORAGE_KEY;
 use crate::storage_keys::CHAT_OPEN_STORAGE_KEY;
+use crate::storage_keys::EMAIL_STORAGE_KEY;
 use crate::storage_keys::EXPANDED_STORAGE_KEY;
 use crate::storage_keys::SIDEBAR_OPEN_STORAGE_KEY;
+use crate::storage_keys::TOKEN_STORAGE_KEY;
 
-const TOKEN_STORAGE_KEY: &str = "rust-bot-websockets-chat-token";
-const EMAIL_STORAGE_KEY: &str = "rust-bot-websockets-chat-email";
 const ENTRIES_STORAGE_KEY: &str = "rust-bot-websockets-chat-entries";
 const EMBED_STORAGE_KEY: &str = "rust-bot-websockets-chat-embed";
 
@@ -88,8 +90,18 @@ fn persist_email(email: &str) {
     let _ = SessionStorage::set(EMAIL_STORAGE_KEY, email);
 }
 
+/// The transcript's storage key, scoped to this page's Bot (see `bot_base`).
+fn entries_storage_key() -> String {
+    bot_base::scoped_storage_key(ENTRIES_STORAGE_KEY, bot_base::page_bot().as_ref())
+}
+
+/// The current chat id's storage key, scoped to this page's Bot.
+fn chat_id_storage_key() -> String {
+    bot_base::scoped_storage_key(CHAT_ID_STORAGE_KEY, bot_base::page_bot().as_ref())
+}
+
 fn read_stored_entries() -> Vec<ChatEntry> {
-    SessionStorage::get::<Vec<ChatEntry>>(ENTRIES_STORAGE_KEY).unwrap_or_default()
+    SessionStorage::get::<Vec<ChatEntry>>(&entries_storage_key()).unwrap_or_default()
 }
 
 /// `data:` attachments are re-encoded, in-memory image bytes; they are far
@@ -118,11 +130,11 @@ fn strip_data_url_attachments(entries: &[ChatEntry]) -> Vec<ChatEntry> {
 fn persist_entries(entries: &[ChatEntry]) {
     let sanitized = strip_data_url_attachments(entries);
     let trimmed = trim_to_max_turns(sanitized, MAX_STORED_TURNS);
-    let _ = SessionStorage::set(ENTRIES_STORAGE_KEY, &trimmed);
+    let _ = SessionStorage::set(entries_storage_key(), &trimmed);
 }
 
 fn clear_stored_entries() {
-    SessionStorage::delete(ENTRIES_STORAGE_KEY);
+    SessionStorage::delete(entries_storage_key());
 }
 
 fn next_entry_id(entries: &[ChatEntry]) -> u64 {
@@ -153,17 +165,17 @@ fn trim_to_max_turns(entries: Vec<ChatEntry>, max_turns: usize) -> Vec<ChatEntry
 
 /// Read (once) or mint a stable per-browser `client_id`.
 fn read_stored_chat_id() -> Option<String> {
-    BrowserLocalStorage::get::<String>(CHAT_ID_STORAGE_KEY)
+    BrowserLocalStorage::get::<String>(&chat_id_storage_key())
         .ok()
         .filter(|id| !id.is_empty())
 }
 
 fn persist_chat_id(chat_id: &str) {
-    let _ = BrowserLocalStorage::set(CHAT_ID_STORAGE_KEY, &chat_id.to_string());
+    let _ = BrowserLocalStorage::set(chat_id_storage_key(), &chat_id.to_string());
 }
 
 fn clear_stored_chat_id() {
-    BrowserLocalStorage::delete(CHAT_ID_STORAGE_KEY);
+    BrowserLocalStorage::delete(chat_id_storage_key());
 }
 
 /// Remember `chat_id` in memory and localStorage so a refresh or browser
@@ -262,10 +274,43 @@ fn build_gateway_ws_url(
     state::build_ws_url(
         &scheme,
         &host,
-        GATEWAY_WS_PATH,
+        &chat_ui::api::api_url(&bot_base::page_prefix(), GATEWAY_WS_PATH),
         client_id,
         token,
         ws_base_override,
+    )
+}
+
+/// The sidebar's Bot switcher on `bot`'s page. The roster is loaded whenever
+/// a token arrives (it needs one); choosing navigates to the chosen page.
+fn bot_switcher_for(bot: BotBase, token: RwSignal<Option<String>>) -> BotSwitcher {
+    let bots = RwSignal::new(Vec::<BotChoice>::new());
+    Effect::new(move |_| {
+        let Some(jwt) = token.get() else {
+            return;
+        };
+        spawn_local(async move {
+            if let RosterProbe::Roster(roster) = fetch_roster(Some(&jwt)).await {
+                bots.set(roster);
+            }
+        });
+    });
+    BotSwitcher {
+        current: bot.name,
+        bots: bots.into(),
+        on_switch: Callback::new(|choice: String| {
+            bot_base::navigate_to(&bot_base::switch_target_path(&choice));
+        }),
+    }
+}
+
+/// A server event's `/v1/media/...` URLs as attachments this page can load:
+/// under the page's Bot prefix and stamped with the session token.
+fn media_attachments(ctx: &WsContext, media: Vec<String>) -> Vec<ImageAttachment> {
+    state::media_urls_to_attachments(
+        media,
+        &bot_base::page_prefix(),
+        ctx.token.get_untracked().as_deref(),
     )
 }
 
@@ -601,8 +646,7 @@ fn handle_background_message(
 ) {
     match kind {
         None => {
-            let attachments =
-                state::media_urls_to_attachments(media, ctx.token.get_untracked().as_deref());
+            let attachments = media_attachments(ctx, media);
             append_finished_assistant_entry(ctx, text, attachments);
             ctx.background_hint.set(None);
             request_chat_list(ctx);
@@ -632,8 +676,7 @@ fn handle_message_event(
             // `stream_end` carrying the authoritative full text, so
             // `apply_stream_end` is reused verbatim instead of duplicating
             // "overwrite content, clear streaming" here.
-            let attachments =
-                state::media_urls_to_attachments(media, ctx.token.get_untracked().as_deref());
+            let attachments = media_attachments(ctx, media);
             let turn_id = reply_to.or_else(|| ctx.active_turn_id.get_untracked());
             match turn_id {
                 Some(turn_id) => {
@@ -868,8 +911,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             // A no-op when `turn_id` is already in `turn_index` — the echo
             // of a turn this tab itself just sent (see `start_local_turn`'s
             // doc comment), whose optimistic insert already happened.
-            let attachments =
-                state::media_urls_to_attachments(media, ctx.token.get_untracked().as_deref());
+            let attachments = media_attachments(ctx, media);
             start_local_turn(ctx, turn_id, text, attachments, user_id);
         }
         ServerEvent::GoalStatus {
@@ -1063,6 +1105,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             if !history.is_empty() {
                 let history = state::authorize_media_attachments(
                     history,
+                    &bot_base::page_prefix(),
                     ctx.token.get_untracked().as_deref(),
                 );
                 ctx.next_id.set(next_entry_id(&history));
@@ -2923,7 +2966,10 @@ pub fn App() -> impl IntoView {
         }
     }
     let embed_mode = hash_token.is_some() || read_embed_mode();
-    if embed_mode {
+    // Behind a Bot supervisor the chat is the whole page: the user came here
+    // from the roster or the switcher to chat with this Bot.
+    let page_bot = bot_base::page_bot();
+    if embed_mode || page_bot.is_some() {
         let _ = BrowserLocalStorage::set(CHAT_OPEN_STORAGE_KEY, &true);
         let _ = BrowserLocalStorage::set(EXPANDED_STORAGE_KEY, &true);
     }
@@ -3098,7 +3144,7 @@ pub fn App() -> impl IntoView {
         }
         auth_config_fetch_started.set(true);
         spawn_local(async move {
-            match chat_ui::api::fetch_auth_config().await {
+            match chat_ui::api::fetch_auth_config(&bot_base::page_prefix()).await {
                 Ok(config) => {
                     require_login.set(Some(config.require_login));
                     let version = config.version.trim();
@@ -3128,7 +3174,7 @@ pub fn App() -> impl IntoView {
         login_error.set(None);
         login_pending.set(true);
         spawn_local(async move {
-            match login(&email, &password).await {
+            match login(&bot_base::page_prefix(), &email, &password).await {
                 Ok(jwt) => {
                     let _ = SessionStorage::set(TOKEN_STORAGE_KEY, &jwt);
                     persist_email(&email);
@@ -3409,6 +3455,9 @@ pub fn App() -> impl IntoView {
     // `do_logout` uses — so the loading state never outlives the request.
     let current_view = move || startup_view(token.get().is_some(), require_login.get());
 
+    // `None` on a plain gateway's page: the sidebar keeps its "rust-bot" title.
+    let bot_switcher = StoredValue::new(page_bot.map(|bot| bot_switcher_for(bot, token)));
+
     view! {
         <Show
             when=move || chat_open.get()
@@ -3542,6 +3591,7 @@ pub fn App() -> impl IntoView {
                     on_close_config_saved_notice=on_close_config_saved_notice
                     show_logout=!embed_mode
                     show_minimize=!embed_mode
+                    bot_switcher=bot_switcher.get_value()
                 />
             </Show>
         </Show>

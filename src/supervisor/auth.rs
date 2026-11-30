@@ -49,8 +49,15 @@ impl IntoResponse for AuthError {
                 "this needs a supervisor-admin token (rust-bot bots admin-token)",
             ),
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        error_response(status, message)
     }
+}
+
+/// A JSON error in the gateway's shape, `{"error": {"message", "code"}}`, so
+/// the web client shows the supervisor's errors the way it shows a Bot's.
+pub fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    let body = json!({ "error": { "message": message.into(), "code": status.as_u16() } });
+    (status, Json(body)).into_response()
 }
 
 /// The token of an `Authorization: Bearer <token>` header.

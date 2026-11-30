@@ -1,4 +1,6 @@
-use chat_ui::components::{ChatHeaderActions, ChatInput, SessionsSidebar, SessionsStrip};
+use chat_ui::components::{
+    BotSwitcher, ChatHeaderActions, ChatInput, SessionsSidebar, SessionsStrip,
+};
 use chat_ui::models::{
     last_user_message_text, AcpAgentSummary, ChatEntry, McpCustomServerSummary, McpPresetSummary,
     OutgoingMessage, SessionListItem, SessionSummaryPopup, SessionTokenUsage, SkillSummary,
@@ -183,6 +185,9 @@ pub fn ChatShell(
     on_close_config_saved_notice: impl Fn() + 'static + Send + Sync + Copy,
     #[prop(default = true)] show_logout: bool,
     #[prop(default = true)] show_minimize: bool,
+    /// Behind a Bot supervisor: the sidebar title switches Bots.
+    #[prop(default = None)]
+    bot_switcher: Option<BotSwitcher>,
 ) -> impl IntoView {
     let on_use_prompt = move |prompt: String| draft.set(prompt);
     // Up in an empty composer recalls the user's last message in this chat.
@@ -262,6 +267,7 @@ pub fn ChatShell(
                 on_settings=show_settings.then_some(Callback::new(move |()| on_open_settings()))
                 settings_visible=is_admin
                 show_brand=true
+                bot_switcher=bot_switcher
                 collapse_hint=shortcut_label.to_string()
                 compact=compact
             />

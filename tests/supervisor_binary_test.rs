@@ -43,6 +43,35 @@ fn bots_cli(root: &Path, args: &[&str]) -> Output {
     output
 }
 
+/// `rust-bot bots --root <root> add-user --email <email> --password-stdin`.
+fn add_user(root: &Path, email: &str, password: &str) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rust-bot"))
+        .arg("bots")
+        .arg("--root")
+        .arg(root)
+        .args([
+            "add-user",
+            "--email",
+            email,
+            "--role",
+            "admin",
+            "--password-stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run rust-bot bots add-user");
+    use std::io::Write as _;
+    writeln!(child.stdin.take().unwrap(), "{password}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "add-user failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// A config that builds a provider without any network access.
 fn write_template(dir: &Path) -> PathBuf {
     let template = json!({
@@ -213,13 +242,55 @@ async fn the_bots_cli_and_supervisor_work_end_to_end() {
     .trim()
     .to_string();
 
+    add_user(&root, "user@example.test", "s3cret");
+
     let store = BotStore::new(&root);
     let alpha_port = store.get("alpha").unwrap().port;
-    let chat = chat_token(&store);
     let port = free_port();
     let base = format!("http://127.0.0.1:{port}");
     let supervisor = Supervisor::start(&root, port);
+    wait_for_states(
+        &base,
+        &chat_token(&store),
+        &[("alpha", "running"), ("beta", "running")],
+    )
+    .await;
+
+    // One sign-in for every Bot: the supervisor forwards it to a running Bot.
+    let refused = http()
+        .post(format!("{base}/supervisor/v1/login"))
+        .json(&json!({"email": "user@example.test", "password": "wrong"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 401);
+    let signed_in: Value = http()
+        .post(format!("{base}/supervisor/v1/login"))
+        .json(&json!({"email": "user@example.test", "password": "s3cret"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let chat = signed_in["token"].as_str().expect("a token").to_string();
     wait_for_states(&base, &chat, &[("alpha", "running"), ("beta", "running")]).await;
+    for bot in ["alpha", "beta"] {
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+            "ws://127.0.0.1:{port}/bots/{bot}/ws?client_id=binary-test&token={chat}"
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("{bot} refused the shared sign-in: {e}"));
+        let ready = next_event(&mut socket).await.expect("ready event");
+        assert_eq!(ready["event"], "ready", "{bot}: {ready}");
+    }
+
+    // The web UI is served at the roster and at every Bot's page.
+    for page in ["/", "/bots/alpha/"] {
+        let response = http().get(format!("{base}{page}")).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{page}");
+        assert!(response.text().await.unwrap().contains("<html"), "{page}");
+    }
 
     // A WebUI restart makes alpha's gateway exit with RESTART_REQUESTED; the
     // supervisor starts it again, and a new connection is served.

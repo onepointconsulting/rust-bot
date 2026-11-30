@@ -713,21 +713,27 @@ fn percent_encode_query_value(value: &str) -> String {
     encoded
 }
 
-/// Append `?token=<token>` to `url` if it's gateway-served
-/// (`/v1/media/...`), leaving `data:` and other `http(s)://` URLs
-/// untouched. Shared by [`authorize_media_attachments`] (existing history
-/// rows) and [`media_urls_to_attachments`] (a live `user` event's
-/// freshly-resolved URLs) — both need the same query-param auth on the same
-/// URL shape.
-fn stamp_media_url(url: &mut String, token: &str) {
-    if url.starts_with(GATEWAY_MEDIA_URL_PREFIX) {
-        *url = format!("{url}?token={}", percent_encode_query_value(token));
+/// Make a gateway-served (`/v1/media/...`) `url` loadable from this page:
+/// put it under `prefix` (`/bots/<name>` behind a Bot supervisor, `""`
+/// otherwise; see `bot_base`) and append `?token=<token>` when there is one.
+/// `data:` and other `http(s)://` URLs are left untouched. Shared by
+/// [`authorize_media_attachments`] (existing history rows) and
+/// [`media_urls_to_attachments`] (a live `user` event's freshly-resolved
+/// URLs) — both need the same treatment of the same URL shape.
+fn localize_media_url(url: &mut String, prefix: &str, token: Option<&str>) {
+    if !url.starts_with(GATEWAY_MEDIA_URL_PREFIX) {
+        return;
     }
+    let mut localized = chat_ui::api::api_url(prefix, url);
+    if let Some(token) = token.filter(|t| !t.is_empty()) {
+        localized.push_str(&format!("?token={}", percent_encode_query_value(token)));
+    }
+    *url = localized;
 }
 
-/// Append `?token=<token>` to every gateway-served (`/v1/media/...`)
-/// attachment URL on `entries`, leaving `data:` and other `http(s)://` URLs
-/// untouched.
+/// Localize every gateway-served (`/v1/media/...`) attachment URL on
+/// `entries` with [`localize_media_url`], leaving `data:` and other
+/// `http(s)://` URLs untouched.
 ///
 /// Called once, right after `attach`/`fork_chat`/reconnect turns a history
 /// snapshot into `entries` (see `app.rs`'s `ServerEvent::Attached` handler) —
@@ -737,36 +743,35 @@ fn stamp_media_url(url: &mut String, token: &str) {
 /// `history[].media`, never `data:`). A native `<img src>` can't set an
 /// `Authorization` header, so the token travels as a query param instead —
 /// same convention [`build_ws_url`] uses for the WebSocket upgrade itself.
-/// No-op (URLs are returned unchanged) when `token` is `None`/empty, e.g.
-/// JWT disabled server-side.
+/// No token is appended when `token` is `None`/empty, e.g. JWT disabled
+/// server-side.
 pub fn authorize_media_attachments(
     mut entries: Vec<ChatEntry>,
+    prefix: &str,
     token: Option<&str>,
 ) -> Vec<ChatEntry> {
-    let Some(token) = token.filter(|t| !t.is_empty()) else {
-        return entries;
-    };
     for entry in &mut entries {
         for attachment in &mut entry.attachments {
-            stamp_media_url(&mut attachment.url, token);
+            localize_media_url(&mut attachment.url, prefix, token);
         }
     }
     entries
 }
 
 /// Turn a `ServerEvent::User` event's already-resolved `/v1/media/...` URLs
-/// into [`ImageAttachment`]s, token-stamping gateway URLs the same way
+/// into [`ImageAttachment`]s, localizing gateway URLs the same way
 /// [`authorize_media_attachments`] does for a restored history snapshot — a
-/// remotely announced turn's attachments need the same auth query param to
-/// actually load in an `<img src>`.
-pub fn media_urls_to_attachments(media: Vec<String>, token: Option<&str>) -> Vec<ImageAttachment> {
-    let token = token.filter(|t| !t.is_empty());
+/// remotely announced turn's attachments need the same prefix and auth query
+/// param to actually load in an `<img src>`.
+pub fn media_urls_to_attachments(
+    media: Vec<String>,
+    prefix: &str,
+    token: Option<&str>,
+) -> Vec<ImageAttachment> {
     media
         .into_iter()
         .map(|mut url| {
-            if let Some(token) = token {
-                stamp_media_url(&mut url, token);
-            }
+            localize_media_url(&mut url, prefix, token);
             let label = chat_ui::attachments::filename_from_media_url(&url);
             ImageAttachment { url, label }
         })
@@ -1872,7 +1877,7 @@ mod tests {
             },
         ];
 
-        let result = authorize_media_attachments(entries, Some("tok en"));
+        let result = authorize_media_attachments(entries, "", Some("tok en"));
 
         assert_eq!(
             result[0].attachments[0].url,
@@ -1899,10 +1904,56 @@ mod tests {
             timestamp: None,
         }];
 
-        let result = authorize_media_attachments(entries.clone(), None);
+        let result = authorize_media_attachments(entries.clone(), "", None);
         assert_eq!(result, entries);
-        let result = authorize_media_attachments(entries.clone(), Some(""));
+        let result = authorize_media_attachments(entries.clone(), "", Some(""));
         assert_eq!(result, entries);
+    }
+
+    #[test]
+    fn media_on_a_bot_page_is_fetched_through_the_bot_prefix() {
+        let entries = vec![ChatEntry {
+            id: 0,
+            role: Role::User,
+            content: "restored".to_string(),
+            attachments: vec![ImageAttachment {
+                url: "/v1/media/websocket/abc.png".to_string(),
+                label: None,
+            }],
+            streaming: false,
+            tool_events: None,
+            reasoning: None,
+            user_id: None,
+            timestamp: None,
+        }];
+        let with_token = authorize_media_attachments(entries.clone(), "/bots/alpha", Some("t"));
+        assert_eq!(
+            with_token[0].attachments[0].url,
+            "/bots/alpha/v1/media/websocket/abc.png?token=t"
+        );
+        let without_token = authorize_media_attachments(entries, "/bots/alpha", None);
+        assert_eq!(
+            without_token[0].attachments[0].url,
+            "/bots/alpha/v1/media/websocket/abc.png"
+        );
+
+        let live = media_urls_to_attachments(
+            vec![
+                "/v1/media/websocket/r.pdf".to_string(),
+                "https://x.test/a.png".to_string(),
+            ],
+            "/bots/alpha",
+            Some("t"),
+        );
+        assert_eq!(live[0].url, "/bots/alpha/v1/media/websocket/r.pdf?token=t");
+        assert_eq!(live[1].url, "https://x.test/a.png");
+    }
+
+    #[test]
+    fn already_localized_media_urls_are_not_prefixed_twice() {
+        let mut url = "/bots/alpha/v1/media/websocket/abc.png?token=t".to_string();
+        localize_media_url(&mut url, "/bots/alpha", Some("t"));
+        assert_eq!(url, "/bots/alpha/v1/media/websocket/abc.png?token=t");
     }
 
     #[test]
@@ -1912,7 +1963,7 @@ mod tests {
             "https://example.com/a.png".to_string(),
         ];
 
-        let attachments = media_urls_to_attachments(media, Some("tok en"));
+        let attachments = media_urls_to_attachments(media, "", Some("tok en"));
 
         assert_eq!(
             attachments,
@@ -1932,7 +1983,7 @@ mod tests {
     #[test]
     fn media_urls_to_attachments_no_op_without_a_token() {
         let media = vec!["/v1/media/websocket/abc.png".to_string()];
-        let attachments = media_urls_to_attachments(media, None);
+        let attachments = media_urls_to_attachments(media, "", None);
         assert_eq!(
             attachments,
             vec![ImageAttachment {
@@ -1944,7 +1995,10 @@ mod tests {
 
     #[test]
     fn media_urls_to_attachments_empty_input_is_empty_output() {
-        assert_eq!(media_urls_to_attachments(Vec::new(), Some("tok")), vec![]);
+        assert_eq!(
+            media_urls_to_attachments(Vec::new(), "", Some("tok")),
+            vec![]
+        );
     }
 
     #[test]

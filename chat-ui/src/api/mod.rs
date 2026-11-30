@@ -76,9 +76,16 @@ pub async fn error_from_response(resp: gloo_net::http::Response) -> ApiError {
     }
 }
 
-/// Authenticate with email/password and return a freshly minted JWT.
-pub async fn login(email: &str, password: &str) -> Result<String, ApiError> {
-    let resp = Request::post("/v1/login")
+/// `path` under `base`: `""` for the page's own server, or a prefix such as
+/// `/bots/<name>` (a Bot behind a supervisor) or `/supervisor`.
+pub fn api_url(base: &str, path: &str) -> String {
+    format!("{}{path}", base.trim_end_matches('/'))
+}
+
+/// Authenticate with email/password at `{base}/v1/login` and return a freshly
+/// minted JWT.
+pub async fn login(base: &str, email: &str, password: &str) -> Result<String, ApiError> {
+    let resp = Request::post(&api_url(base, "/v1/login"))
         .json(&LoginRequest { email, password })
         .map_err(|e| ApiError::new(e.to_string()))?
         .send()
@@ -99,9 +106,9 @@ pub async fn login(email: &str, password: &str) -> Result<String, ApiError> {
 /// UI can be used at all. Unauthenticated by design (see
 /// `AuthConfigResponse`'s doc comment server-side): a frontend has to call
 /// this before it knows whether it even has credentials to send, so it must
-/// not be gated behind a token itself.
-pub async fn fetch_auth_config() -> Result<AuthConfig, ApiError> {
-    let resp = Request::get("/v1/auth/config")
+/// not be gated behind a token itself. `base` as in [`login`].
+pub async fn fetch_auth_config(base: &str) -> Result<AuthConfig, ApiError> {
+    let resp = Request::get(&api_url(base, "/v1/auth/config"))
         .send()
         .await
         .map_err(|e| ApiError::new(e.to_string()))?;
@@ -113,4 +120,16 @@ pub async fn fetch_auth_config() -> Result<AuthConfig, ApiError> {
     resp.json::<AuthConfig>()
         .await
         .map_err(|e| ApiError::new(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::api_url;
+
+    #[test]
+    fn api_urls_sit_under_their_base() {
+        assert_eq!(api_url("", "/v1/login"), "/v1/login");
+        assert_eq!(api_url("/bots/alpha", "/v1/login"), "/bots/alpha/v1/login");
+        assert_eq!(api_url("/supervisor/", "/v1/login"), "/supervisor/v1/login");
+    }
 }

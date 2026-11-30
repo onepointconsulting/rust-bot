@@ -1,5 +1,7 @@
 mod api;
 mod app;
+mod bot_base;
+mod bot_roster;
 mod components;
 mod protocol;
 mod shortcuts;
@@ -7,7 +9,7 @@ mod sso_handoff;
 mod state;
 mod storage_keys;
 
-use app::App;
+use bot_roster::Root;
 use leptos::mount::mount_to;
 use leptos::prelude::document;
 use wasm_bindgen::JsCast;
@@ -28,5 +30,6 @@ fn main() {
     // appends rather than replaces, so it would otherwise stay visible.
     el.set_inner_html("");
 
-    mount_to(el, App).forget();
+    // `Root` picks the page: a Bot supervisor's roster, or the chat.
+    mount_to(el, Root).forget();
 }
