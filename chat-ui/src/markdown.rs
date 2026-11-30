@@ -62,11 +62,26 @@ fn strip_tags(html: &str) -> String {
     out.replace("&nbsp;", " ").replace("&#160;", " ")
 }
 
+/// Sanitise untrusted HTML with ammonia's defaults, forcing every `<a>` to
+/// open in a new tab via `target="_blank"`.
+///
+/// Ammonia strips `target` by default, so it has to be set through the
+/// builder. Its default `rel="noopener noreferrer"` stays enabled, which is
+/// what makes `_blank` safe.
+fn sanitize_html(unsafe_html: &str) -> String {
+    ammonia::Builder::default()
+        .set_tag_attribute_value("a", "target", "_blank")
+        .clean(unsafe_html)
+        .to_string()
+}
+
 /// Convert Markdown to sanitized HTML suitable for `inner_html`.
 ///
 /// Ammonia's defaults already strip scripts/event handlers and attach
 /// `rel="noopener noreferrer"` to links, which is sufficient protection
-/// against untrusted model output.
+/// against untrusted model output. Every link additionally gets
+/// `target="_blank"` so it opens in a new tab instead of navigating away
+/// from the chat (see [`sanitize_html`]).
 ///
 /// TeX math (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) is turned into MathML and
 /// spliced in *after* sanitization so the MathML tag set never has to be
@@ -122,7 +137,7 @@ pub fn render(markdown: &str) -> String {
     let mut unsafe_html = String::new();
     html::push_html(&mut unsafe_html, events.into_iter());
 
-    let mut sanitized = ammonia::clean(&unsafe_html);
+    let mut sanitized = sanitize_html(&unsafe_html);
     for (index, mathml) in math_slots.iter().enumerate() {
         sanitized = sanitized.replace(&math_placeholder(index), mathml);
     }
@@ -724,6 +739,22 @@ mod tests {
             !html.contains("|---"),
             "raw delimiter should not leak: {html}"
         );
+    }
+
+    #[test]
+    fn links_open_in_new_tab_with_noopener() {
+        let html = render("[a](https://example.com)");
+        assert!(html.contains("href=\"https://example.com\""), "got: {html}");
+        assert!(html.contains("target=\"_blank\""), "got: {html}");
+        assert!(html.contains("rel=\"noopener noreferrer\""), "got: {html}");
+    }
+
+    #[test]
+    fn table_cell_links_open_in_new_tab() {
+        let html = render(
+            "| Paper | Why it matters |\n|---|\n| **[A-MEM](https://arxiv.org/abs/2502.1210)** | Named the field. |\n",
+        );
+        assert!(html.contains("target=\"_blank\""), "got: {html}");
     }
 
     #[test]

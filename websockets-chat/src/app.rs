@@ -173,6 +173,16 @@ fn adopt_chat_id(ctx: &WsContext, chat_id: String) {
     ctx.chat_id.set(Some(chat_id));
 }
 
+/// Ask the gateway for the model-preset catalogue. The `model_presets` reply fills the
+/// composer's model picker (and the Models settings page); it is not role-restricted.
+fn request_model_presets(ctx: &WsContext) {
+    send_client_envelope(
+        *ctx,
+        protocol::ClientEnvelope::list_model_presets(),
+        "Failed to encode the model presets request.",
+    );
+}
+
 fn read_or_create_client_id() -> String {
     if let Ok(existing) = BrowserLocalStorage::get::<String>(CLIENT_ID_STORAGE_KEY) {
         if !existing.is_empty() {
@@ -837,7 +847,12 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
                         "Failed to encode the attach request.",
                     );
                 }
-                None => adopt_chat_id(ctx, chat_id),
+                None => {
+                    adopt_chat_id(ctx, chat_id);
+                    // No `attach` happens on a brand-new agent, so fetch the
+                    // catalogue here or the model picker would stay hidden.
+                    request_model_presets(ctx);
+                }
             }
         }
         ServerEvent::MessageAccepted { chat_id, turn_id } => {
@@ -1335,11 +1350,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
                     }
                     // The Models page's missing-key flags and provider choices follow
                     // the providers.
-                    send_client_envelope(
-                        *ctx,
-                        protocol::ClientEnvelope::list_model_presets(),
-                        "Failed to encode the model presets request.",
-                    );
+                    request_model_presets(ctx);
                 }
                 // A fresh list: its forms start again from what is stored.
                 None => panel.forget_page_drafts(SettingsPage::Providers),
