@@ -161,7 +161,7 @@ pub fn App() -> impl IntoView {
     let sidebar_open = RwSignal::new(false);
 
     spawn_local(async move {
-        if let Ok(config) = chat_ui::api::fetch_auth_config().await {
+        if let Ok(config) = chat_ui::api::fetch_auth_config("").await {
             let version = config.version.trim();
             bot_version.set((!version.is_empty()).then(|| version.to_string()));
         }
@@ -226,7 +226,7 @@ pub fn App() -> impl IntoView {
         login_error.set(None);
         login_pending.set(true);
         spawn_local(async move {
-            match login(&email, &password).await {
+            match login("", &email, &password).await {
                 Ok(jwt) => {
                     let _ = SessionStorage::set(TOKEN_STORAGE_KEY, &jwt);
                     persist_email(&email);
