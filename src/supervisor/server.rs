@@ -40,7 +40,7 @@ use crate::supervisor::create::{TemplateSource, ensure_shared_credentials};
 use crate::supervisor::lifecycle::{self, CreateBotRequest, LifecycleError};
 use crate::supervisor::process::{BotManager, BotState};
 use crate::supervisor::proxy::{HttpClient, forward_http, new_http_client, proxy_websocket};
-use crate::supervisor::registry::{BotManifest, BotStore, RegistryError};
+use crate::supervisor::registry::{BotManifest, BotStore, RegistryError, SETTINGS_FILE};
 use crate::utils::embedded_gateway_ui::BundledGatewayUi;
 use crate::utils::embedded_static::fallback_router;
 
@@ -505,6 +505,18 @@ pub enum ServeError {
     NotLoopback(String),
     /// The bots root could not be prepared.
     Setup(String),
+    /// Another program already listens on the supervisor's address.
+    PortInUse {
+        address: SocketAddr,
+        /// `<root>/supervisor.json`, where the default port can be changed.
+        settings_file: PathBuf,
+    },
+    /// The supervisor's address could not be bound for another reason
+    /// (e.g. a port Windows reserves).
+    Bind {
+        address: SocketAddr,
+        error: io::Error,
+    },
     Io(io::Error),
 }
 
@@ -516,6 +528,20 @@ impl fmt::Display for ServeError {
                 "the supervisor only binds to loopback addresses, not '{host}': every request it forwards reaches a Bot from 127.0.0.1, which the Bot treats as local"
             ),
             ServeError::Setup(message) => write!(f, "{message}"),
+            ServeError::PortInUse {
+                address,
+                settings_file,
+            } => write!(
+                f,
+                "port {} on {} is already in use by another program, so no Bot was started. Choose another port with --port, or set \"port\" in {}",
+                address.port(),
+                address.ip(),
+                settings_file.display()
+            ),
+            ServeError::Bind { address, error } => write!(
+                f,
+                "cannot listen on {address} ({error}), so no Bot was started. Choose another port with --port"
+            ),
             ServeError::Io(error) => write!(f, "{error}"),
         }
     }
@@ -544,7 +570,30 @@ pub fn require_loopback(host: &str) -> Result<IpAddr, ServeError> {
     }
 }
 
+/// Listen on the supervisor's address, turning a taken port into
+/// [`ServeError::PortInUse`] and any other failure into [`ServeError::Bind`].
+pub async fn bind_listener(
+    bind: SocketAddr,
+    settings_file: PathBuf,
+) -> Result<tokio::net::TcpListener, ServeError> {
+    tokio::net::TcpListener::bind(bind)
+        .await
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => ServeError::PortInUse {
+                address: bind,
+                settings_file,
+            },
+            _ => ServeError::Bind {
+                address: bind,
+                error,
+            },
+        })
+}
+
 /// Run the supervisor until Ctrl-C / SIGTERM, then stop every Bot.
+///
+/// The address is bound before any Bot starts, so a taken port fails fast
+/// without starting (and then stopping) every Bot.
 pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
     let address = require_loopback(&options.host)?;
     let store = BotStore::new(&options.root);
@@ -552,6 +601,9 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
     let settings = store
         .settings()
         .map_err(|e| ServeError::Setup(e.to_string()))?;
+    let bind = SocketAddr::new(address, options.port.unwrap_or(settings.port));
+    let listener = bind_listener(bind, store.root().join(SETTINGS_FILE)).await?;
+
     ensure_shared_credentials(&store)?;
     let public_key_pem = fs::read(store.public_key_path())?;
     let program = std::env::current_exe()?;
@@ -560,8 +612,6 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
     manager.reconcile().await;
     let ticker = tokio::spawn(reconcile_periodically(Arc::clone(&manager)));
 
-    let bind = SocketAddr::new(address, options.port.unwrap_or(settings.port));
-    let listener = tokio::net::TcpListener::bind(bind).await?;
     log::info!(
         "Bot supervisor for {} listening on http://{bind} (Swagger UI: http://{bind}/supervisor/swagger-ui)",
         store.root().display()
@@ -885,5 +935,57 @@ mod tests {
                 "{host}"
             );
         }
+    }
+
+    /// A listener holding a loopback port, as another program would.
+    fn occupy_a_port() -> std::net::TcpListener {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_is_reported_with_how_to_choose_another() {
+        let taken = occupy_a_port();
+        let address = taken.local_addr().unwrap();
+        let settings_file = PathBuf::from("bots").join(SETTINGS_FILE);
+
+        let error = bind_listener(address, settings_file.clone())
+            .await
+            .expect_err("the port is taken");
+
+        assert!(
+            matches!(&error, ServeError::PortInUse { address: reported, .. } if *reported == address),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains(&address.port().to_string()), "{message}");
+        assert!(message.contains("no Bot was started"), "{message}");
+        assert!(message.contains("--port"), "{message}");
+        assert!(
+            message.contains(&settings_file.display().to_string()),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn serve_on_a_taken_port_stops_before_preparing_any_bot() {
+        let root = tempfile::tempdir().unwrap();
+        let taken = occupy_a_port();
+
+        let result = serve(ServeOptions {
+            root: root.path().to_path_buf(),
+            host: "127.0.0.1".into(),
+            port: Some(taken.local_addr().unwrap().port()),
+        })
+        .await;
+
+        assert!(
+            matches!(result, Err(ServeError::PortInUse { .. })),
+            "{result:?}"
+        );
+        let store = BotStore::new(root.path());
+        assert!(
+            !store.public_key_path().exists(),
+            "the shared keys are created only once the port is ours"
+        );
     }
 }

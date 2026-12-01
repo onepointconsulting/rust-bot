@@ -7,7 +7,8 @@
 //!   supervisor starts it again;
 //! - a CLI change while the supervisor runs, applied by its reconcile timer;
 //! - the HTTP lifecycle API with a token from `admin-token`;
-//! - killing the supervisor: its gateways see stdin close and shut down.
+//! - killing the supervisor: its gateways see stdin close and shut down;
+//! - a taken supervisor port: `bots serve` says so and starts no Bot.
 //!
 //! No model is called; the provider is configured but never used.
 
@@ -218,6 +219,67 @@ async fn next_event(socket: &mut Socket) -> Option<Value> {
             Ok(_) => continue,
         }
     }
+}
+
+/// Run `rust-bot bots --root <root> serve --port <port>` and wait for it to
+/// exit by itself; panics (after killing it) if it is still running after
+/// `limit`.
+fn serve_until_exit(root: &Path, port: u16, limit: Duration) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rust-bot"))
+        .arg("bots")
+        .arg("--root")
+        .arg(root)
+        .args(["serve", "--port", &port.to_string()])
+        .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start rust-bot bots serve");
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "bots serve kept running on a taken port: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_taken_supervisor_port_is_reported_and_starts_no_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("bots");
+    let template = write_template(dir.path());
+    bots_cli(
+        &root,
+        &["create", "alpha", "--from", template.to_str().unwrap(), "--minimal"],
+    );
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+
+    let output = serve_until_exit(&root, port, Duration::from_secs(30));
+
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{printed}");
+    assert!(
+        printed.contains(&format!("port {port} on 127.0.0.1 is already in use")),
+        "{printed}"
+    );
+    assert!(printed.contains("--port"), "{printed}");
+    assert!(!printed.contains("Starting Bot"), "{printed}");
+    let alpha_log = root.join("alpha/.rust-bot/logs/rust-bot.log");
+    assert!(!alpha_log.exists(), "alpha was started: {alpha_log:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

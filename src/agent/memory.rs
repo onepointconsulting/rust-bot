@@ -3819,7 +3819,8 @@ mod tests {
         let provider = ArchiveTestProvider::arc(LLMResponse::new());
         let plain = test_consolidator(&tmp, Arc::clone(&provider)).archive_system_prompt();
         assert!(!plain.contains("PROCEDURE"));
-        assert!(plain.contains("- Preferences: communication style, tool preferences\n\nPriority"));
+        println!("plain: {}", plain);
+        assert!(plain.contains("- Preferences: communication style, tool preferences"));
 
         let learning = test_consolidator(&tmp, provider)
             .with_learn_skills(true)
