@@ -177,3 +177,34 @@ Exploration findings that shape the design:
   - **`RunningChild`** (`agent/acp/transport.rs`) gained `take_stdout` and a cancel-safe `wait`.
   - **`api::rest::SecurityAddon`** is now `pub(crate)` and reused for the supervisor's Swagger page (`/supervisor/swagger-ui`).
   - **`tests/supervisor_live_test.rs`** starts two real gateways behind the router. It covers the roster, HTTP and WebSocket forwarding, the gateway's own 401s (no token, or an admin token), disable and full stop. Step 3's binary test still needs to cover the CLI, `bots serve`, killing a child and the CLI-while-running reconcile.
+- **Step 3 (done, `src/cli/bots.rs`):**
+  - **Commands:** `rust-bot bots [--root] create | enable | disable | delete | list | add-user | admin-token | serve`. The default root is `~/.rust-bot/bots`.
+  - **`create --users-from`** copies a `users.json` into the root once and never overwrites an existing one. Users keep their passwords; their old tokens are replaced at the next login.
+  - **`add-user` is new** and replaces the plan's first-user registration. It is fully interactive, or scriptable with `--email`, `--role` and `--password-stdin`.
+  - **`wizard.rs` refactor:** it now has `prompt_login_password` and `register_web_ui_user`, shared by onboarding and `add-user`.
+  - **`tests/supervisor_binary_test.rs`** (real binary) covers:
+    - CLI create, list and admin-token;
+    - a WebUI restart through the proxy: the gateway exits 75 and the supervisor restarts it;
+    - `bots disable` while serving, applied by the reconcile timer;
+    - the HTTP lifecycle with the admin token, and 403 for a chat token;
+    - killing the supervisor: its gateways see stdin close and stop.
+  - **Not covered: killing a Bot's process from outside.** The test has no way to find that process's id. Crash handling is covered by `CrashHistory`'s unit tests.
+- **Step 4 (done):**
+  - **`websockets-chat/src/bot_base.rs`** reads the Bot from the page path (`/bots/<name>/`). It prefixes the WebSocket URL, login, auth config and `/v1/media/` URLs, and scopes the chat-id and transcript storage keys per Bot (`<key>-bot-<name>`). The token and email stay shared. Without a Bot in the path nothing changes, so a plain gateway behaves as before.
+  - **`websockets-chat/src/bot_roster.rs`** has `Root` and the roster page. At `/` it asks `GET /supervisor/v1/bots`: a JSON roster shows the roster, a JSON 401 shows a centred sign-in, and anything else (a plain gateway's HTML fallback) shows the chat. The roster refreshes every 5 s, and a running Bot's card opens its page.
+  - **New supervisor route `POST /supervisor/v1/login`:** forwards to the first enabled, running Bot's `/v1/login`. The roster page needs it to sign in before it knows any Bot's name. The supervisor still never checks a password itself.
+  - **Supervisor errors** now use the gateway's shape, `{"error": {"message", "code"}}`, so the client shows them.
+  - **chat-ui:**
+    - `api::login` and `fetch_auth_config` take a base path; `api_url` builds the URLs.
+    - New `models::BotChoice`.
+    - New `components::bot_switcher`: the sidebar title becomes a drop-down (the Bots, then "All Bots…"), and switching is a page navigation.
+    - `LoginForm` gained `show_minimize` and `centered`.
+  - **Bug fixed from step 3:** `--password-stdin` kept the byte-order mark that Windows PowerShell puts in front of piped text, so the password never matched.
+  - **Tests:**
+    - `tests/supervisor_binary_test.rs` now adds a user with `add-user --password-stdin`, signs in through `/supervisor/v1/login` (wrong password gets 401), connects to both Bots with that one token, and loads the UI at `/` and `/bots/alpha/`.
+    - Checked by hand in Chrome: the roster lists both Bots; a card opens alpha connected with no second sign-in; the switcher moves to beta; each Bot keeps its own chat id; "All Bots…" returns to the roster.
+- **After step 4: a taken supervisor port.** `bots serve` now binds its address before starting any Bot. A taken port stops it with `ServeError::PortInUse`, whose message names the port, `--port` and `supervisor.json`. Covered by unit tests and by `a_taken_supervisor_port_is_reported_and_starts_no_bot` in the binary test.
+- **Step 5 (done):**
+  - New `docs/BOTS.md`: the idea, the folder layout and `supervisor.json`, every command, creating and deleting Bots, single sign-on, the browser, Bot states, the HTTP API, the limits, how the processes are run, and Windows notes.
+  - README: a contents entry, a feature bullet, a "Bots" section and `src/supervisor/` in the project layout. `docs/COMMAND_LINE.md` points to `BOTS.md`.
+- **Left for later, as planned:** serving to other machines (forwarded-address handling) and a password sign-in for supervisor admins.

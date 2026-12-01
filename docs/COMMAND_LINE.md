@@ -125,6 +125,12 @@ Installs a downloaded Gmail OAuth client secret and signs in to Google, writing 
 
 See [GMAIL_SUPPORT.md](GMAIL_SUPPORT.md#signing-in) for details.
 
+## `bots` subcommand
+
+`rust-bot bots [--root <dir>] create | enable | disable | delete | list | add-user | admin-token | serve`
+manages several Bots and runs the supervisor that serves them on one address. See
+[BOTS.md](BOTS.md).
+
 ## JWT keypair and tokens
 
 JWT auth for the REST API and WebSocket gateway is configured through two

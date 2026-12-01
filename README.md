@@ -15,6 +15,7 @@ A bot implementation initially based on [Nanobot](https://github.com/HKUDS/nanob
 - [Configuration](#configuration)
 - [Deferred tools](#deferred-tools) (loading MCP tools on demand; see [docs/DEFERRED_TOOLS.md](docs/DEFERRED_TOOLS.md))
 - [Durability](#durability) (crash recovery; see [docs/DURABILITY.md](docs/DURABILITY.md))
+- [Bots](#bots) (several bots behind one address; see [docs/BOTS.md](docs/BOTS.md))
 - [Project layout](#project-layout)
 
 ---
@@ -48,6 +49,8 @@ A bot implementation initially based on [Nanobot](https://github.com/HKUDS/nanob
   long conversations stay within the context window.
 - **Crash recovery.** Interrupted turns are resumed, unsafe tool calls are never repeated and queued messages
   are not lost. See [Durability](#durability).
+- **Several Bots.** Run separate bots, each with its own config, workspace, sessions and memory, behind one
+  address with one sign-in: a roster page to pick one and a switcher to move between them. See [Bots](#bots).
 - **Access control.** Optional login for the web UI with admin and user roles (only admins change the
   configuration), JWT tokens, and workspace limits for file and shell access.
 - **Easy to run.** A guided `onboard` setup with a per-user or per-project install, `check-config` validation, and
@@ -245,6 +248,26 @@ and the `durability` config keys.
 
 ---
 
+## Bots
+
+Run several fully separate bots (each with its own config, workspace, sessions,
+memory and logs) behind one address. `rust-bot bots serve` starts one gateway
+process per Bot and serves them all on `http://127.0.0.1:18790`: sign in once,
+pick a Bot from the roster, and switch between Bots from the chat's sidebar.
+
+```bash
+rust-bot bots create alpha --title "Research Buddy" --from ~/.rust-bot/config.json --users-from ~/.rust-bot/users.json
+rust-bot bots create beta --title "Code Helper" --from ~/.rust-bot/config.json
+rust-bot bots serve
+```
+
+Bots are created, enabled, disabled and deleted with `rust-bot bots …` or an
+admin-only HTTP API, and a running supervisor picks up changes within a few
+seconds. It serves this machine only for now. The folder layout, every command,
+single sign-on, the API and Windows notes are in [docs/BOTS.md](docs/BOTS.md).
+
+---
+
 ## Project layout
 
 ```
@@ -265,6 +288,7 @@ rust-bot/
 │   ├── providers/    # Model providers (Anthropic, OpenAI-compat, …)
 │   ├── security/     # JWT, sandboxing, ingress and workspace access policy
 │   ├── session/      # Session manager
+│   ├── supervisor/   # `bots serve`: runs one gateway per Bot, roster, lifecycle API, proxy
 │   ├── utils/        # Helpers (clipboard, restart, prompts, embedded UI/templates, …)
 │   ├── pairing.rs          # DM sender pairing store
 │   └── runtime_context.rs  # Persistent context appended to the user prompt
@@ -274,7 +298,7 @@ rust-bot/
 ├── chat-ui/          # Shared Leptos components (login form, composer, markdown, message bubbles) used by both chat UIs
 ├── websockets-chat/  # Leptos (Rust + WASM) chat UI for the WebSocket gateway, streaming replies — see websockets-chat/README.md
 ├── web-chat/         # Leptos (Rust + WASM) chat UI for the REST API (superseded by websockets-chat) — see web-chat/README.md
-├── docs/             # Detailed documentation (command line, interactive console, Gmail support, …)
+├── docs/             # Detailed documentation (command line, interactive console, Gmail support, Bots, …)
 └── README.md
 ```
 
