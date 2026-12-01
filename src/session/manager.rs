@@ -40,7 +40,11 @@ const TITLE_MAX_CHARS: usize = 60;
 /// Reasoning models count thinking tokens against this budget. 96 was enough
 /// for a 3–8 word title from a non-reasoning model, but thinking-only replies
 /// hit `finish_reason=length` with `content: None` and never persist a title.
-const TITLE_GENERATION_MAX_TOKENS: usize = 512;
+/// 512 was still too small for models that reason by default even without a
+/// `reasoning_effort` (e.g. Mistral's `mistral-large-latest` spent 511 of 512
+/// tokens thinking). The cap only bounds the worst case: a title reply stops
+/// early, so the extra headroom costs nothing for models that do not think.
+const TITLE_GENERATION_MAX_TOKENS: usize = 4096;
 const TITLE_INPUT_MAX_CHARS: usize = 1_000;
 
 const FORK_VOLATILE_METADATA_KEYS: &[&str] = &[

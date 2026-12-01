@@ -414,12 +414,13 @@ pub const REASONING_EFFORT_NONE: &str = "none";
 /// Providers a model preset may name on the WebUI's Models page: exactly the names
 /// `providers::factory::create_provider_for` can build (`"auto"` picks the first provider
 /// that has an API key). Kept in sync with the factory by a unit test.
-pub const MODEL_PRESET_PROVIDER_CHOICES: [&str; 6] = [
+pub const MODEL_PRESET_PROVIDER_CHOICES: [&str; 7] = [
     "auto",
     "openai",
     "anthropic",
     "openrouter",
     "together",
+    "mistral",
     "custom",
 ];
 
@@ -705,6 +706,10 @@ pub struct ProvidersConfig {
     #[garde(dive)]
     pub together: ProviderConfig,
 
+    #[serde(alias = "mistral")]
+    #[garde(dive)]
+    pub mistral: ProviderConfig,
+
     /// Named OpenAI-compatible, Responses or Anthropic endpoints added from the
     /// WebUI's Providers page. Model presets select one by its name. Names are
     /// checked by [`validate_custom_provider_names`].
@@ -731,6 +736,7 @@ impl ProvidersConfig {
             "gemini" => Some(&self.gemini),
             "groq" => Some(&self.groq),
             "together" => Some(&self.together),
+            "mistral" => Some(&self.mistral),
             other => self.custom_providers.get(other),
         }
     }
@@ -747,6 +753,7 @@ impl ProvidersConfig {
             "gemini" => Some(&mut self.gemini),
             "groq" => Some(&mut self.groq),
             "together" => Some(&mut self.together),
+            "mistral" => Some(&mut self.mistral),
             other => self.custom_providers.get_mut(other),
         }
     }
@@ -754,7 +761,7 @@ impl ProvidersConfig {
     /// Every provider slot with its config key (`"openrouter"`, `"azureOpenai"`, ...), mutably.
     ///
     /// Keys are the camelCase names under `providers` in `config.json`.
-    pub fn named_slots_mut(&mut self) -> [(&'static str, &mut ProviderConfig); 8] {
+    pub fn named_slots_mut(&mut self) -> [(&'static str, &mut ProviderConfig); 9] {
         [
             ("custom", &mut self.custom),
             ("azureOpenai", &mut self.azure_openai),
@@ -764,6 +771,7 @@ impl ProvidersConfig {
             ("gemini", &mut self.gemini),
             ("groq", &mut self.groq),
             ("together", &mut self.together),
+            ("mistral", &mut self.mistral),
         ]
     }
 }

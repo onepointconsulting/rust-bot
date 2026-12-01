@@ -470,6 +470,8 @@ pub async fn list_provider_models(
 
 #[cfg(test)]
 mod tests {
+    use crate::providers::registry::GEMINI_API_BASE;
+
     use super::*;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
@@ -545,11 +547,8 @@ mod tests {
     #[test]
     fn endpoint_trims_trailing_slashes() {
         assert_eq!(
-            models_endpoint_url(
-                ModelListingProtocol::OpenAiCompatible,
-                "https://generativelanguage.googleapis.com/v1beta/openai/"
-            ),
-            Some("https://generativelanguage.googleapis.com/v1beta/openai/models".to_string())
+            models_endpoint_url(ModelListingProtocol::OpenAiCompatible, GEMINI_API_BASE),
+            Some(format!("{}/models", GEMINI_API_BASE).to_string())
         );
         assert_eq!(
             models_endpoint_url(

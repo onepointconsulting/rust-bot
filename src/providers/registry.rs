@@ -1,4 +1,13 @@
+/// Registry name of the Together AI provider.
+pub const PROVIDER_TOGETHER: &str = "together";
+/// Registry name of the Mistral provider.
+pub const PROVIDER_MISTRAL: &str = "mistral";
+
 pub const TOGETHER_API_BASE: &str = "https://api.together.xyz/v1";
+pub const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+/// OpenAI-compatible base URL for Mistral. Must NOT include `/chat/completions`:
+/// the OpenAI-compatible provider appends that path itself.
+pub const MISTRAL_API_BASE: &str = "https://api.mistral.ai/v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSpec {
@@ -146,19 +155,27 @@ pub fn providers() -> Vec<ProviderSpec> {
             env_key: "GEMINI_API_KEY".to_string(),
             display_name: "Gemini".to_string(),
             backend: "openai_compat".to_string(),
-            default_api_base: Some(
-                "https://generativelanguage.googleapis.com/v1beta/openai/".to_string(),
-            ),
+            default_api_base: Some(GEMINI_API_BASE.to_string()),
             ..ProviderSpec::default()
         },
         ProviderSpec {
-            name: "together".to_string(),
-            keywords: vec!["together".to_string()],
+            name: PROVIDER_TOGETHER.to_string(),
+            keywords: vec![PROVIDER_TOGETHER.to_string()],
             env_key: "TOGETHER_API_KEY".to_string(),
             display_name: "Together AI".to_string(),
             backend: "openai_compat".to_string(),
             default_api_base: Some(TOGETHER_API_BASE.to_string()),
-            detect_by_base_keyword: "together".to_string(),
+            detect_by_base_keyword: PROVIDER_TOGETHER.to_string(),
+            ..ProviderSpec::default()
+        },
+        ProviderSpec {
+            name: PROVIDER_MISTRAL.to_string(),
+            keywords: vec![PROVIDER_MISTRAL.to_string()],
+            env_key: "MISTRAL_API_KEY".to_string(),
+            display_name: "Mistral".to_string(),
+            backend: "openai_compat".to_string(),
+            default_api_base: Some(MISTRAL_API_BASE.to_string()),
+            detect_by_base_keyword: PROVIDER_MISTRAL.to_string(),
             ..ProviderSpec::default()
         },
     ]
@@ -188,5 +205,17 @@ mod tests {
         assert_eq!(spec.env_key, "TOGETHER_API_KEY");
         assert_eq!(spec.backend, "openai_compat");
         assert_eq!(spec.default_api_base.as_deref(), Some(TOGETHER_API_BASE));
+    }
+
+    #[test]
+    fn test_mistral_api_base_is_a_base_not_a_full_endpoint() {
+        let spec = find_by_name("mistral").unwrap();
+        let api_base = spec.default_api_base.unwrap();
+        assert!(!api_base.ends_with("/chat/completions"));
+        assert_eq!(api_base, "https://api.mistral.ai/v1");
+        assert_eq!(
+            format!("{}/chat/completions", api_base),
+            "https://api.mistral.ai/v1/chat/completions"
+        );
     }
 }

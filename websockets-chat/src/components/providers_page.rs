@@ -4,7 +4,7 @@
 //!
 //! "+ Add provider" opens a panel with a two-way toggle:
 //!
-//! * **Dedicated model provider**: pick OpenAI, Anthropic, OpenRouter or Together AI and
+//! * **Dedicated model provider**: pick OpenAI, Anthropic, OpenRouter, Together AI or Mistral and
 //!   enter the API key (blank means "use the environment variable", with a warning when
 //!   it is not set). A collapsible "Customized settings" section holds the Base URL, the
 //!   API protocol and extra headers.

@@ -36,11 +36,17 @@ use crate::config::schema::{
     is_reserved_provider_name,
 };
 use crate::providers::model_catalog::default_api_base_of;
-use crate::providers::registry::find_by_name;
+use crate::providers::registry::{PROVIDER_MISTRAL, find_by_name};
 
 /// The providers the "Dedicated model provider" tab offers: the ones the factory can
 /// build from a built-in slot, in the order the tab lists them.
-pub const DEDICATED_PROVIDERS: [&str; 4] = ["openai", "anthropic", "openrouter", "together"];
+pub const DEDICATED_PROVIDERS: [&str; 5] = [
+    "openai",
+    "anthropic",
+    "openrouter",
+    "together",
+    PROVIDER_MISTRAL,
+];
 
 /// The legacy single custom slot (`providers.custom`), listed as a custom provider.
 const LEGACY_CUSTOM_SLOT: &str = "custom";
@@ -901,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dedicated_choices_are_the_four_buildable_providers() {
+    fn the_dedicated_choices_are_the_buildable_providers_including_mistral() {
         let overview = providers_overview(CONFIG, false, &none_set).unwrap();
         let names: Vec<&str> = overview
             .dedicated_choices
@@ -914,6 +920,22 @@ mod tests {
         assert_eq!(anthropic.env_var, "ANTHROPIC_API_KEY");
         assert!(!overview.dedicated_choices[0].configured);
         assert!(overview.dedicated_choices[0].default_api_base.is_some());
+    }
+
+    #[test]
+    fn mistral_is_offered_with_its_env_var_and_default_base() {
+        let overview = providers_overview(BLANK_CONFIG, false, &none_set).unwrap();
+        let mistral = overview
+            .dedicated_choices
+            .iter()
+            .find(|choice| choice.name == "mistral")
+            .expect("mistral is offered");
+        assert_eq!(mistral.env_var, "MISTRAL_API_KEY");
+        assert!(!mistral.configured);
+        assert_eq!(
+            mistral.default_api_base.as_deref(),
+            Some("https://api.mistral.ai/v1")
+        );
     }
 
     #[test]

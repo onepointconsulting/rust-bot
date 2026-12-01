@@ -355,6 +355,8 @@ fn default_preset_name(config: &Config) -> &'static str {
         "together-model"
     } else if !config.providers.openai.api_key.is_empty() {
         "openai-model"
+    } else if !config.providers.openai.api_key.is_empty() {
+        "mistral-model"
     } else {
         "primary"
     }

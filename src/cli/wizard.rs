@@ -23,7 +23,9 @@ use crate::cli::wizard_memory::{
 use crate::config::schema::ProvidersConfig;
 use crate::providers::anthropic_provider::AnthropicProvider;
 use crate::providers::openai_compat_provider::OpenAICompatProvider;
-use crate::providers::registry::TOGETHER_API_BASE;
+use crate::providers::registry::{
+    MISTRAL_API_BASE, PROVIDER_MISTRAL, PROVIDER_TOGETHER, TOGETHER_API_BASE,
+};
 use crate::security::{DEFAULT_EXPIRES_IN_MONTHS, UserRole, generate_jwt_token};
 use crate::{
     cli::{
@@ -69,7 +71,6 @@ const PROVIDER_ANTHROPIC: &str = "anthropic";
 const PROVIDER_NANOGPT: &str = "nanogpt";
 const PROVIDER_ZAI_SUBSCRIPTION: &str = "zai_subscription";
 const PROVIDER_XIAOMI_SUBSCRIPTION: &str = "xiaomi_subscription";
-const PROVIDER_TOGETHER: &str = "together";
 const PROVIDER_OPENAI: &str = "openai";
 
 const WIZARD_OPTIONS: [&str; 14] = [
@@ -214,6 +215,7 @@ pub fn choose_providers(config: &mut Config, advanced: bool) -> Result<Config, C
         PROVIDER_XIAOMI_SUBSCRIPTION,
         PROVIDER_TOGETHER,
         PROVIDER_OPENAI,
+        PROVIDER_MISTRAL,
     ];
     let answer = Select::new(
         "Select a provider to configure API key and endpoint",
@@ -244,6 +246,7 @@ fn provider_config_slot(provider_name: &str) -> Option<&'static str> {
         PROVIDER_ANTHROPIC => Some(PROVIDER_ANTHROPIC),
         PROVIDER_TOGETHER => Some(PROVIDER_TOGETHER),
         PROVIDER_OPENAI => Some(PROVIDER_OPENAI),
+        PROVIDER_MISTRAL => Some(PROVIDER_MISTRAL),
         PROVIDER_EDENAI
         | PROVIDER_REQUESTY
         | PROVIDER_NANOGPT
@@ -263,6 +266,7 @@ fn provider_config_mut<'a>(
         PROVIDER_ANTHROPIC => Some(&mut config.providers.anthropic),
         PROVIDER_TOGETHER => Some(&mut config.providers.together),
         PROVIDER_OPENAI => Some(&mut config.providers.openai),
+        PROVIDER_MISTRAL => Some(&mut config.providers.mistral),
         "custom" => Some(&mut config.providers.custom),
         _ => None,
     }
@@ -295,6 +299,7 @@ fn default_endpoint(provider_name: &str) -> &'static str {
         PROVIDER_XIAOMI_SUBSCRIPTION => "https://token-plan-ams.xiaomimimo.com/v1",
         PROVIDER_TOGETHER => TOGETHER_API_BASE,
         PROVIDER_OPENAI => OpenAICompatProvider::DEFAULT_API_BASE,
+        PROVIDER_MISTRAL => MISTRAL_API_BASE,
         _ => "",
     }
 }
@@ -654,11 +659,12 @@ pub fn configure_websocket_channel(
     if websocket.streaming {
         config.channels.streaming = true;
     }
+    let default_url = "127.0.0.1";
     let websocket_host = match &options.fixed_bind_host {
         Some(host) => host.clone(),
         None => Text::new("Enter WebSocket host")
-            .with_default("127.0.0.1")
-            .with_help_message("127.0.0.1")
+            .with_default(default_url)
+            .with_help_message(default_url)
             .prompt()?,
     };
     websocket.host = websocket_host.clone();
@@ -973,6 +979,10 @@ pub fn config_model(
             "claude-haiku-5-5",
             "e.g. claude-haiku-5-5, claude-sonnet-5-5",
         ),
+    );
+    provider_map.insert(
+        PROVIDER_MISTRAL,
+        ("mistral-large-latest", "e.g. mistral-large-latest"),
     );
     let (default_model, help_message) = if let Some(api_base) = &custom.api_base
         && (api_base.contains("z.ai") || api_base.contains("xiaomi"))

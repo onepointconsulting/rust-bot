@@ -20,7 +20,14 @@ use crate::providers::openai_responses_provider::OpenAIResponsesProvider;
 use crate::providers::registry::{ProviderSpec, find_by_name};
 
 /// Provider names [`create_provider_for`] accepts besides `"auto"`.
-const BUILDABLE_PROVIDERS: [&str; 5] = ["openai", "custom", "openrouter", "together", "anthropic"];
+const BUILDABLE_PROVIDERS: [&str; 6] = [
+    "openai",
+    "custom",
+    "openrouter",
+    "together",
+    "anthropic",
+    "mistral",
+];
 
 /// The configured API key when not blank, else the provider's environment variable
 /// (`spec.env_key`) when set and not blank. `spec` is `None` for a named custom
