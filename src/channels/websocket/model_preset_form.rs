@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(field(&form, "model").kind, FieldKind::Text);
         assert!(matches!(
             field(&form, "provider").kind,
-            FieldKind::Choice { ref choices } if choices.len() == 6
+            FieldKind::Choice { ref choices } if choices.len() == 7
         ));
         assert!(matches!(
             field(&form, "temperature").kind,
