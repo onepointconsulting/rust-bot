@@ -276,6 +276,69 @@ pub async fn authorise_gmail(
         .ok_or_else(|| "Google sign-in returned no access token".to_string())
 }
 
+/// An installed-flow delegate that refuses to present a sign-in URL. Used by
+/// the Gmail tools so a stale token cache fails the tool call instead of
+/// printing a URL and waiting forever for a browser sign-in.
+struct NonInteractiveFlowDelegate;
+
+impl yup_oauth2::authenticator_delegate::InstalledFlowDelegate for NonInteractiveFlowDelegate {
+    fn present_user_url<'a>(
+        &'a self,
+        _url: &'a str,
+        _need_code: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async { Err(sign_in_again_message()) })
+    }
+}
+
+/// The message telling the user to sign in again outside the tool call.
+fn sign_in_again_message() -> String {
+    format!("Gmail sign-in expired or missing. Run `{GMAIL_AUTH_COMMAND} --force` to sign in again.")
+}
+
+/// An access token for `scope` from the token cache, refreshed if needed.
+/// Never starts an interactive sign-in: when no usable token can be obtained
+/// it fails with a message naming `rust-bot gmail-auth --force`.
+///
+/// Uses [`InstalledFlowReturnMethod::Interactive`] because only that method
+/// propagates the delegate's error (`HTTPRedirect` discards it and waits for a
+/// code that never comes).
+pub async fn cached_access_token(
+    client_secret_path: &Path,
+    token_cache_path: &Path,
+    scope: &str,
+) -> Result<String, String> {
+    let secret = yup_oauth2::read_application_secret(client_secret_path)
+        .await
+        .map_err(|e| {
+            format!(
+                "Cannot read client secret {}: {e}",
+                client_secret_path.display()
+            )
+        })?;
+    let authenticator =
+        InstalledFlowAuthenticator::builder(secret, InstalledFlowReturnMethod::Interactive)
+            .persist_tokens_to_disk(token_cache_path.to_path_buf())
+            .flow_delegate(Box::new(NonInteractiveFlowDelegate))
+            .build()
+            .await
+            .map_err(|e| {
+                format!(
+                    "Cannot load the token cache at {}: {e}. Run `{GMAIL_AUTH_COMMAND} --force`.",
+                    token_cache_path.display()
+                )
+            })?;
+    let token = authenticator
+        .token(&[scope])
+        .await
+        .map_err(|e| format!("{} ({e})", sign_in_again_message()))?;
+    token
+        .token()
+        .map(str::to_string)
+        .ok_or_else(|| "Google returned no access token".to_string())
+}
+
 /// Smoke check: list at most one inbox message with `access_token`. Returns
 /// the number of messages returned (0 or 1).
 pub async fn verify_inbox_access(access_token: &str) -> Result<usize, String> {
@@ -304,6 +367,38 @@ mod tests {
 
     /// A minimal but valid Desktop-app client secret.
     const VALID_CLIENT_SECRET: &str = r#"{"installed":{"client_id":"id.apps.googleusercontent.com","client_secret":"secret","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","redirect_uris":["http://localhost"]}}"#;
+
+    #[tokio::test]
+    async fn delegate_never_presents_a_url_and_names_the_command() {
+        use yup_oauth2::authenticator_delegate::InstalledFlowDelegate;
+        for need_code in [true, false] {
+            let error = NonInteractiveFlowDelegate
+                .present_user_url("https://accounts.google.com/x", need_code)
+                .await
+                .unwrap_err();
+            assert!(error.contains("gmail-auth --force"));
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_token_fails_fast_without_a_usable_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("client_secret.json");
+        let cache = dir.path().join("token_cache.json");
+        std::fs::write(&secret, VALID_CLIENT_SECRET).unwrap();
+        std::fs::write(
+            &cache,
+            r#"[{"scopes":["https://www.googleapis.com/auth/gmail.readonly"],"token":{"access_token":"old","refresh_token":null,"expires_at":[2020,1,0,0,0,0,0,0,0],"id_token":null}}]"#,
+        )
+        .unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            cached_access_token(&secret, &cache, GMAIL_READONLY_SCOPE),
+        )
+        .await
+        .expect("must not wait for an interactive sign-in");
+        assert!(outcome.unwrap_err().contains("gmail-auth --force"));
+    }
 
     #[test]
     fn token_cache_is_placed_next_to_client_secret() {

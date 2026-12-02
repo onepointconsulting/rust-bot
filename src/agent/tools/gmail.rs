@@ -2,7 +2,7 @@ use crate::{
     agent::tools::{
         base::Tool,
         gmail_oauth::{
-            GMAIL_API, GMAIL_AUTH_COMMAND, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE,
+            GMAIL_API, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, cached_access_token,
             gmail_credential_state, missing_credentials_message,
         },
     },
@@ -11,7 +11,6 @@ use crate::{
 use async_trait::async_trait;
 use base64::Engine;
 use std::path::{Path, PathBuf};
-use yup_oauth2::{InstalledFlowAuthenticator, InstalledFlowReturnMethod};
 
 const DEFAULT_LIMIT: u32 = 20;
 const DEFAULT_BODY_LIMIT: usize = 500;
@@ -393,40 +392,11 @@ impl GmailToolCommon {
         if let Some(message) = missing_credentials_message(state, secret_path, token_cache_path) {
             return Err(gmail_err(format!("Error: {message}")));
         }
-        let secret = yup_oauth2::read_application_secret(secret_path)
-            .await
-            .map_err(|e| {
-                gmail_err(format!(
-                    "Error: failed to read client secret JSON at {}: {e}",
-                    self.secret_path
-                ))
-            })?;
-
         log::info!("Reading token from {}", self.token_cache_path);
-        let auth = InstalledFlowAuthenticator::builder(
-            secret,
-            InstalledFlowReturnMethod::HTTPRedirect,
-        )
-        .persist_tokens_to_disk(self.token_cache_path.clone())
-        .build()
-        .await
-        .map_err(|e| {
-            gmail_err(format!(
-                "Error: failed to load the token cache at {}: {e}. Run `{GMAIL_AUTH_COMMAND}`.",
-                self.token_cache_path
-            ))
-        })?;
-
-        let token = auth.token(self.scopes.as_slice()).await.map_err(|e| {
-            gmail_err(format!(
-                "Error: failed to get a Gmail token ({e}). Run `{GMAIL_AUTH_COMMAND} --force` to sign in again."
-            ))
-        })?;
-
-        token
-            .token()
-            .map(str::to_string)
-            .ok_or_else(|| "Error: failed to get token".to_string())
+        let scope = self.scopes.first().map_or("", String::as_str);
+        cached_access_token(secret_path, token_cache_path, scope)
+            .await
+            .map_err(|message| gmail_err(format!("Error: {message}")))
     }
 }
 
