@@ -47,8 +47,13 @@ A bot implementation initially based on [Nanobot](https://github.com/HKUDS/nanob
   driven over the Agent Client Protocol.
 - **Skills and memory.** Reusable skills loaded into the prompt, long-term memory, and history consolidation so
   long conversations stay within the context window.
+- **Auto skills.** The agent learns reusable skills on its own: it can create and refine them during chats, and
+  the Dream memory pass can propose skill changes too. With approval required, review them using
+  `/skills-review`. See [Dream skill learning](docs/INTERACTIVE_CONSOLE.md#dream-skill-learning).
 - **Crash recovery.** Interrupted turns are resumed, unsafe tool calls are never repeated and queued messages
   are not lost. See [Durability](#durability).
+- **Supervisor mode.** `rust-bot bots serve` runs one gateway process per Bot and supervises them all behind
+  one address, picking up created, enabled, disabled and deleted Bots within seconds. See [Bots](#bots).
 - **Several Bots.** Run separate bots, each with its own config, workspace, sessions and memory, behind one
   address with one sign-in: a roster page to pick one and a switcher to move between them. See [Bots](#bots).
 - **Access control.** Optional login for the web UI with admin and user roles (only admins change the
