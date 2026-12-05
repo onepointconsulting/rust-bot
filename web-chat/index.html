@@ -18,6 +18,10 @@
     <!-- Plain (non-Tailwind) shared stylesheet from chat-ui; see the comment
          in style/input.css for why this can't be an @import instead. -->
     <link data-trunk rel="css" href="../chat-ui/style/shared.css" />
+    <!-- Mermaid: copied verbatim so the lazily-loaded bundle is served
+         (and embedded in the gateway binary) next to index.html. -->
+    <link data-trunk rel="copy-dir" href="../chat-ui/assets/mermaid" />
+    <script defer src="mermaid/mermaid-init.js"></script>
   </head>
   <body class="min-h-full bg-transparent">
     <div id="rust-bot-chat"></div>

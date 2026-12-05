@@ -18,6 +18,10 @@
     <!-- Plain (non-Tailwind) shared stylesheet from chat-ui; see the comment
          in style/input.css for why this can't be an @import instead. -->
     <link data-trunk rel="css" href="../chat-ui/style/shared.css" />
+    <!-- Mermaid: copied verbatim so the lazily-loaded bundle is served
+         (and embedded in the gateway binary) next to index.html. -->
+    <link data-trunk rel="copy-dir" href="../chat-ui/assets/mermaid" />
+    <script defer src="mermaid/mermaid-init.js"></script>
     <!-- Shown while the WASM bundle downloads and compiles; main.rs clears
          #rust-bot-chat before mounting, which removes this placeholder.
          Inline (not Tailwind) so it paints before any stylesheet/WASM loads. -->

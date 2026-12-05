@@ -10,6 +10,7 @@ pub mod attachments;
 pub mod components;
 pub(crate) mod highlight;
 pub mod markdown;
+pub mod mermaid;
 pub mod models;
 pub mod session_groups;
 pub mod user_display;

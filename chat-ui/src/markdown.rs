@@ -142,7 +142,12 @@ pub fn render(markdown: &str) -> String {
         sanitized = sanitized.replace(&math_placeholder(index), mathml);
     }
     for (index, slot) in code_slots.iter().enumerate() {
-        sanitized = sanitized.replace(&code_placeholder(index), &code_block_html(slot));
+        let block_html = if is_mermaid_language(&slot.lang) {
+            mermaid_block_html(slot)
+        } else {
+            code_block_html(slot)
+        };
+        sanitized = sanitized.replace(&code_placeholder(index), &block_html);
     }
     sanitized
 }
@@ -181,6 +186,37 @@ fn code_block_html(slot: &CodeSlot) -> String {
     format!(
         r#"<div class="code-block"><div class="code-block__header">{lang_label}<button type="button" class="code-block__copy" title="Copy">Copy</button></div><pre><code{code_class}>{}</code></pre></div>"#,
         crate::highlight::code_inner_html(&slot.lang, &slot.body)
+    )
+}
+
+/// True for the `mermaid` info-string token, case-insensitively.
+fn is_mermaid_language(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("mermaid")
+}
+
+/// Inert chrome for a ```` ```mermaid ```` fence: Preview/Code tabs, a Copy
+/// button, an empty preview container and the escaped source.
+///
+/// No SVG is produced here. The browser renders the diagram later (see
+/// `mermaid.rs`) from the `<code>` text, so nothing untrusted is ever parsed
+/// as HTML. The source stays in `<pre><code>` so the shared Copy handler
+/// works unchanged. Syntect is skipped: Mermaid has no syntax definition.
+fn mermaid_block_html(slot: &CodeSlot) -> String {
+    format!(
+        concat!(
+            r#"<div class="code-block mermaid-block" data-view="preview">"#,
+            r#"<div class="code-block__header">"#,
+            r#"<span class="mermaid-block__tabs">"#,
+            r#"<button type="button" class="mermaid-block__tab" data-view="preview">Preview</button>"#,
+            r#"<button type="button" class="mermaid-block__tab" data-view="code">Code</button>"#,
+            r#"</span>"#,
+            r#"<button type="button" class="code-block__copy" title="Copy">Copy</button>"#,
+            r#"</div>"#,
+            r#"<div class="mermaid-block__preview" data-mermaid-state="pending"></div>"#,
+            r#"<pre class="mermaid-block__source"><code class="language-mermaid">{}</code></pre>"#,
+            r#"</div>"#,
+        ),
+        escape_html(&slot.body)
     )
 }
 
@@ -549,6 +585,56 @@ fn take_inline_code(input: &str, start: usize) -> (&str, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mermaid_fence_renders_tabbed_block() {
+        let html = render("```mermaid
+stateDiagram-v2
+  [*] --> A
+```");
+        assert!(html.contains("mermaid-block"), "{html}");
+        assert!(html.contains(r#"data-view="preview">Preview</button>"#), "{html}");
+        assert!(html.contains(r#"data-view="code">Code</button>"#), "{html}");
+        assert!(html.contains(r#"data-mermaid-state="pending""#), "{html}");
+        assert!(html.contains("[*] --&gt; A"), "source escaped: {html}");
+        assert!(html.contains("code-block__copy"), "{html}");
+    }
+
+    #[test]
+    fn mermaid_source_is_escaped() {
+        let html = render("```mermaid
+graph TD
+  A[\"</code><script>alert(1)</script>\"]
+```");
+        assert!(!html.contains("<script"), "raw script leaked: {html}");
+        assert!(html.contains("&lt;/code&gt;&lt;script&gt;"), "{html}");
+    }
+
+    #[test]
+    fn mermaid_info_string_is_case_insensitive_and_takes_first_token() {
+        assert!(render("```Mermaid
+graph TD
+```").contains("mermaid-block"));
+        assert!(render("```mermaid title
+graph TD
+```").contains("mermaid-block"));
+    }
+
+    #[test]
+    fn non_mermaid_fences_are_unchanged() {
+        let html = render("```rust
+fn main() {}
+```");
+        assert!(!html.contains("mermaid-block"), "{html}");
+        assert!(html.contains("code-block__lang"), "{html}");
+    }
+
+    #[test]
+    fn mermaid_only_message_is_not_blank() {
+        assert!(!is_blank("```mermaid
+graph TD
+```"));
+    }
 
     #[test]
     fn renders_backslash_paren_tex_as_mathml() {

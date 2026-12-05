@@ -152,7 +152,7 @@ pub fn MessageBubble(
             let text_block = if has_text {
                 view! {
                     <>
-                        <MarkdownView source=content.clone() />
+                        <MarkdownView source=content.clone() streaming=streaming />
                         {pending_view()}
                     </>
                 }
@@ -389,7 +389,7 @@ fn IconDownload() -> impl IntoView {
 }
 
 #[component]
-fn IconClose() -> impl IntoView {
+pub(crate) fn IconClose() -> impl IntoView {
     view! {
         <svg
             xmlns="http://www.w3.org/2000/svg"
