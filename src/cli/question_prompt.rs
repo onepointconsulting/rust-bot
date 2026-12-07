@@ -14,9 +14,9 @@ use crossterm::execute;
 use crossterm::style::Stylize;
 use crossterm::terminal;
 
+use crate::cli::icons;
 use crate::cli::terminal_draw::{RawGuard, clear_drawn, redraw, wrap, wrap_hard};
 
-const POINTER: &str = "❯";
 const FREE_TEXT_PLACEHOLDER: &str = "Type something.";
 const CHAT_ABOUT_LABEL: &str = "Chat about this";
 
@@ -269,7 +269,7 @@ impl PickerState {
 fn row_prefix(number: usize, number_width: usize, selected: bool) -> String {
     let label = format!("{number:>number_width$}.");
     if selected {
-        format!("{} {} ", POINTER.cyan(), label.cyan())
+        format!("{} {} ", icons::pointer().cyan(), label.cyan())
     } else {
         format!("  {} ", label.dim())
     }
@@ -423,12 +423,13 @@ mod tests {
             .into_iter()
             .map(|l| strip_ansi(&l))
             .collect();
+        let pointer_line = format!("{} 1. A", icons::pointer());
         assert_eq!(
             lines,
             vec![
                 "Which one?",
                 "",
-                "❯ 1. A",
+                pointer_line.as_str(),
                 "     first",
                 "  2. B",
                 "  3. Type something.",

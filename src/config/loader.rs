@@ -9,7 +9,9 @@ use regex::Regex;
 
 use crate::cli::CliError;
 use crate::config::channels::validate_channel_configs;
-use crate::config::schema::{Config, validate_custom_provider_names, validate_model_presets};
+use crate::config::schema::{
+    Config, mcp_server_name_warnings, validate_custom_provider_names, validate_model_presets,
+};
 use crate::security::network::configure_ssrf_whitelist;
 use crate::utils::fs::write_atomic;
 use crate::utils::helpers::expand_tilde_path;
@@ -57,6 +59,9 @@ pub fn load_config(path_option: Option<PathBuf>) -> Config {
         .and_then(|()| validate_channel_configs(&config))
     {
         panic!("Invalid config file '{}': {e}", path.display());
+    }
+    for warning in mcp_server_name_warnings(&config) {
+        log::warn!("{warning}");
     }
     // Apply ssrf whitelist
     apply_ssrf_whitelist(&config);

@@ -150,6 +150,12 @@ pub struct ChannelsConfig {
     #[garde(skip)]
     pub show_reasoning: bool,
 
+    /// Force (`true`) or forbid (`false`) ASCII icons in the CLI. `None` auto-detects
+    /// from `RUST_BOT_ASCII_ICONS` and the locale. Set `true` for PuTTY.
+    #[serde(alias = "ascii_icons", skip_serializing_if = "Option::is_none")]
+    #[garde(skip)]
+    pub ascii_icons: Option<bool>,
+
     /// Max delivery attempts, including the initial send. Range: 0–10.
     #[serde(alias = "send_max_retries", default = "default_send_max_retries")]
     #[garde(range(min = 0, max = 10))]
@@ -182,6 +188,7 @@ impl Default for ChannelsConfig {
             streaming: default_streaming(),
             send_tool_hints: true,
             show_reasoning: true,
+            ascii_icons: None,
             send_max_retries: default_send_max_retries(),
             transcription_provider: default_transcription_provider(),
             extra: HashMap::new(),
@@ -2609,6 +2616,38 @@ pub fn validate_custom_provider_names(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Warnings about the MCP server names of `config.tools.mcp_servers`. Tool names sent to the
+/// model only allow `[A-Za-z0-9_-]`, so other characters are replaced by `_`; this reports
+/// each server whose name changes that way and each group of servers that end up with the
+/// same sanitised name (their tools would collide). Warnings are sorted for stable output.
+pub fn mcp_server_name_warnings(config: &Config) -> Vec<String> {
+    use crate::agent::tools::mcp::sanitize_tool_name_segment;
+    use std::collections::BTreeMap;
+
+    let mut names_by_sanitised: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for name in config.tools.mcp_servers.keys() {
+        names_by_sanitised
+            .entry(sanitize_tool_name_segment(name))
+            .or_default()
+            .push(name);
+    }
+    let mut warnings = Vec::new();
+    for (sanitised, mut names) in names_by_sanitised {
+        names.sort_unstable();
+        if names.len() > 1 {
+            warnings.push(format!(
+                "tools.mcpServers: {names:?} all map to the tool-name prefix 'mcp_{sanitised}_'; rename them to keep their tools distinct"
+            ));
+        } else if names[0] != sanitised {
+            warnings.push(format!(
+                "tools.mcpServers: '{}' contains characters not allowed in tool names; its tools are exposed as 'mcp_{sanitised}_*'",
+                names[0]
+            ));
+        }
+    }
+    warnings
+}
+
 /// Whether `name` may not be used for a custom provider: `auto`, `default`, or the
 /// name of a registry provider (after [`find_by_name`]'s normalisation).
 pub fn is_reserved_provider_name(name: &str) -> bool {
@@ -2758,6 +2797,14 @@ mod tests {
         assert!(cfg.validate().is_err());
         assert_eq!(cfg.transcription_provider, Some("groq".to_string()));
         assert_eq!(cfg.send_progress, default_send_progress());
+    }
+
+    #[test]
+    fn test_ascii_icons_defaults_to_none_and_parses_true() {
+        let absent: ChannelsConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.ascii_icons, None);
+        let forced: ChannelsConfig = serde_json::from_str(r#"{"asciiIcons": true}"#).unwrap();
+        assert_eq!(forced.ascii_icons, Some(true));
     }
 
     #[test]
@@ -4502,6 +4549,37 @@ mod tests {
 
         let empty = serde_json::to_value(ProvidersConfig::default()).unwrap();
         assert!(empty.get("customProviders").is_none());
+    }
+
+    fn config_with_mcp_servers(names: &[&str]) -> Config {
+        let mut config = Config::default();
+        for name in names {
+            config
+                .tools
+                .mcp_servers
+                .insert((*name).to_string(), McpServerConfig::default());
+        }
+        config
+    }
+
+    #[test]
+    fn mcp_server_names_with_unsupported_characters_are_reported() {
+        let warnings =
+            mcp_server_name_warnings(&config_with_mcp_servers(&["ok-name", "My Server"]));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("'My Server'") && warnings[0].contains("mcp_My_Server_"));
+    }
+
+    #[test]
+    fn mcp_server_names_that_collide_once_sanitised_are_reported() {
+        let warnings = mcp_server_name_warnings(&config_with_mcp_servers(&["a b", "a_b"]));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("mcp_a_b_"));
+    }
+
+    #[test]
+    fn valid_mcp_server_names_produce_no_warning() {
+        assert!(mcp_server_name_warnings(&config_with_mcp_servers(&["cms", "a-b_c"])).is_empty());
     }
 
     #[test]

@@ -536,9 +536,60 @@ pub async fn load_mcp_tools_with_file_refs(
     Ok(LoadedMcpTools { client, tools })
 }
 
-/// The name an MCP tool is registered under: `mcp_{server_name}_{tool_name}`.
+/// Replaces every character outside `[A-Za-z0-9_-]` with `_`, so the segment is safe inside a
+/// tool name sent to OpenAI-compatible providers (`^[a-zA-Z0-9_-]+$`).
+pub fn sanitize_tool_name_segment(segment: &str) -> String {
+    segment
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Longest tool name OpenAI-compatible providers accept.
+pub const MAX_TOOL_NAME_LENGTH: usize = 64;
+
+/// Number of hexadecimal digits of the hash suffix of a truncated tool name.
+const TRUNCATION_HASH_DIGITS: usize = 8;
+
+/// FNV-1a 32-bit hash. Unlike `std`'s hashers it is specified, so it yields the same value on
+/// every build and the truncated tool names stay stable across restarts and upgrades.
+fn stable_hash(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Shortens an already sanitised `name` (ASCII only) to [`MAX_TOOL_NAME_LENGTH`]. A name that
+/// fits is returned unchanged; a longer one keeps its leading characters and ends with
+/// `_{hash}` of the full name, so two long names sharing a prefix stay distinct.
+fn truncate_tool_name(name: String) -> String {
+    if name.len() <= MAX_TOOL_NAME_LENGTH {
+        return name;
+    }
+    let suffix = format!(
+        "_{:0width$x}",
+        stable_hash(&name),
+        width = TRUNCATION_HASH_DIGITS
+    );
+    let kept = MAX_TOOL_NAME_LENGTH - suffix.len();
+    format!("{}{suffix}", &name[..kept])
+}
+
+/// The name an MCP tool is registered under: `mcp_{server_name}_{tool_name}`, with both
+/// parts sanitised by [`sanitize_tool_name_segment`] and the result limited to
+/// [`MAX_TOOL_NAME_LENGTH`] characters by [`truncate_tool_name`].
 pub fn wrapped_mcp_tool_name(server_name: &str, tool_name: &str) -> String {
-    format!("mcp_{server_name}_{tool_name}")
+    truncate_tool_name(format!(
+        "mcp_{}_{}",
+        sanitize_tool_name_segment(server_name),
+        sanitize_tool_name_segment(tool_name)
+    ))
 }
 
 /// Whether one `enabledTools` entry of `server_name` enables the tool registered as
@@ -868,6 +919,80 @@ mod tests {
             wrapped_mcp_tool_name("ouryagya-strapi", "list_new"),
             "mcp_ouryagya-strapi_list_new"
         );
+    }
+
+    fn is_provider_safe(name: &str) -> bool {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    #[test]
+    fn wrapped_names_are_sanitised_for_provider_regex() {
+        let name = wrapped_mcp_tool_name("German Intranet Strapi MCP", "list.x é");
+        assert_eq!(name, "mcp_German_Intranet_Strapi_MCP_list_x__");
+        assert!(is_provider_safe(&name));
+    }
+
+    #[test]
+    fn long_names_are_truncated_to_the_provider_limit_with_a_stable_hash() {
+        let long_tool = "t".repeat(100);
+        let name = wrapped_mcp_tool_name("srv", &long_tool);
+        assert_eq!(name.len(), MAX_TOOL_NAME_LENGTH);
+        assert!(is_provider_safe(&name));
+        assert_eq!(name, wrapped_mcp_tool_name("srv", &long_tool));
+    }
+
+    #[test]
+    fn long_names_sharing_a_prefix_stay_distinct() {
+        let shared = "x".repeat(80);
+        let first = wrapped_mcp_tool_name("srv", &format!("{shared}a"));
+        let second = wrapped_mcp_tool_name("srv", &format!("{shared}b"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn names_at_the_limit_are_not_truncated() {
+        let tool = "t".repeat(MAX_TOOL_NAME_LENGTH - "mcp_s_".len());
+        let name = wrapped_mcp_tool_name("s", &tool);
+        assert_eq!(name, format!("mcp_s_{tool}"));
+    }
+
+    #[test]
+    fn enabled_tools_match_a_truncated_tool() {
+        let raw = "t".repeat(100);
+        let wrapped = wrapped_mcp_tool_name("srv", &raw);
+        assert!(is_mcp_tool_enabled(
+            &entries(&[raw.as_str()]),
+            "srv",
+            &wrapped
+        ));
+    }
+
+    #[test]
+    fn already_valid_names_are_unchanged() {
+        assert_eq!(sanitize_tool_name_segment("a-b_C9"), "a-b_C9");
+    }
+
+    #[test]
+    fn enabled_tools_match_for_server_with_spaces() {
+        let wrapped = wrapped_mcp_tool_name("My Server", "list.new");
+        assert!(is_mcp_tool_enabled(
+            &entries(&["list.new"]),
+            "My Server",
+            &wrapped
+        ));
+        assert!(is_mcp_tool_enabled(
+            &entries(&[wrapped.as_str()]),
+            "My Server",
+            &wrapped
+        ));
+        assert!(!is_mcp_tool_enabled(
+            &entries(&["other"]),
+            "My Server",
+            &wrapped
+        ));
     }
 
     #[test]

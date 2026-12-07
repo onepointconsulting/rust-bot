@@ -206,6 +206,8 @@ The full command-line reference (the `agent` subcommand and its flags, JWT keypa
 
 Rust Bot ships with a REPL-style interactive console (Emacs-style keybindings, history, image and text paste, multi-line prompts). Key bindings, history, paste behaviour, how to leave the console, and the chat commands (such as `/mcp-preset`) are documented in [docs/INTERACTIVE_CONSOLE.md](docs/INTERACTIVE_CONSOLE.md).
 
+**PuTTY and other limited terminals:** if the progress icons show as boxes or garbled glyphs, switch to ASCII icons (`* -> ~ >`) with `channels.asciiIcons: true` in the config or `RUST_BOT_ASCII_ICONS=1`. A non-UTF-8 locale (for example `LANG=C`) selects them automatically, but PuTTY running with a UTF-8 locale cannot be detected, so it needs the flag.
+
 ---
 
 

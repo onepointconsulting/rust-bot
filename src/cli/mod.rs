@@ -7,6 +7,7 @@ pub mod commands;
 mod confirm_tools;
 mod docker_runtime;
 pub mod gmail_auth;
+pub mod icons;
 pub mod instance_layout;
 pub mod onboard;
 pub mod onboard_docker;

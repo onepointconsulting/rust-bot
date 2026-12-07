@@ -16,12 +16,12 @@ use crossterm::execute;
 use crossterm::style::Stylize;
 use crossterm::terminal;
 
+use crate::cli::icons;
 use crate::cli::session_listing::{ResumableSession, format_size, session_matches_query};
 use crate::cli::terminal_draw::{RawGuard, clear_drawn, redraw};
 use crate::utils::relative_time::format_relative_time_long;
 
 const PICKER_TITLE: &str = "Resume session";
-const POINTER: &str = "❯";
 const SEARCH_ICON: &str = "⌕";
 const SEARCH_PLACEHOLDER: &str = "Search…";
 const RENAME_LABEL: &str = "Rename:";
@@ -423,7 +423,7 @@ impl SessionPickerState {
     ) -> [String; 2] {
         let label = fit_to_width(session.display_label(), width.saturating_sub(2));
         let label_line = if selected {
-            format!("{} {}", POINTER.cyan(), label.cyan().bold())
+            format!("{} {}", icons::pointer().cyan(), label.cyan().bold())
         } else {
             format!("  {label}")
         };
@@ -753,12 +753,12 @@ mod tests {
             s.handle_key(key(KeyCode::Down));
             let lines = plain(s.render_lines(80, 20));
             assert!(lines.len() < 20, "picker must leave a free row");
-            let pointer_line = format!("❯ session-{}", s.cursor);
+            let pointer_line = format!("{} session-{}", icons::pointer(), s.cursor);
             assert!(lines.contains(&pointer_line), "{pointer_line} not drawn");
         }
         s.handle_key(key(KeyCode::Home));
         let lines = plain(s.render_lines(80, 20));
-        assert!(lines.contains(&"❯ session-0".to_string()));
+        assert!(lines.contains(&format!("{} session-0", icons::pointer())));
     }
 
     #[test]
@@ -771,7 +771,10 @@ mod tests {
             format!("╭{rule}╮"),
             format!("│ ⌕ Search…{} │", " ".repeat(36)),
             format!("╰{rule}╯"),
-            "❯ HMRC R&D evidence report for chatbot engine".to_string(),
+            format!(
+                "{} HMRC R&D evidence report for chatbot engine",
+                icons::pointer()
+            ),
             "  1 week ago · ems · 678.5KB".to_string(),
             String::new(),
             "  Rust-bot-side-bar plan review".to_string(),

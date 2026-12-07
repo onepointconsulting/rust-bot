@@ -259,7 +259,13 @@ fn a_taken_supervisor_port_is_reported_and_starts_no_bot() {
     let template = write_template(dir.path());
     bots_cli(
         &root,
-        &["create", "alpha", "--from", template.to_str().unwrap(), "--minimal"],
+        &[
+            "create",
+            "alpha",
+            "--from",
+            template.to_str().unwrap(),
+            "--minimal",
+        ],
     );
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();

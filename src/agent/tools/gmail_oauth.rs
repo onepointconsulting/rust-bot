@@ -294,7 +294,9 @@ impl yup_oauth2::authenticator_delegate::InstalledFlowDelegate for NonInteractiv
 
 /// The message telling the user to sign in again outside the tool call.
 fn sign_in_again_message() -> String {
-    format!("Gmail sign-in expired or missing. Run `{GMAIL_AUTH_COMMAND} --force` to sign in again.")
+    format!(
+        "Gmail sign-in expired or missing. Run `{GMAIL_AUTH_COMMAND} --force` to sign in again."
+    )
 }
 
 /// An access token for `scope` from the token cache, refreshed if needed.

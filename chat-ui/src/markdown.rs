@@ -588,12 +588,17 @@ mod tests {
 
     #[test]
     fn mermaid_fence_renders_tabbed_block() {
-        let html = render("```mermaid
+        let html = render(
+            "```mermaid
 stateDiagram-v2
   [*] --> A
-```");
+```",
+        );
         assert!(html.contains("mermaid-block"), "{html}");
-        assert!(html.contains(r#"data-view="preview">Preview</button>"#), "{html}");
+        assert!(
+            html.contains(r#"data-view="preview">Preview</button>"#),
+            "{html}"
+        );
         assert!(html.contains(r#"data-view="code">Code</button>"#), "{html}");
         assert!(html.contains(r#"data-mermaid-state="pending""#), "{html}");
         assert!(html.contains("[*] --&gt; A"), "source escaped: {html}");
@@ -602,38 +607,50 @@ stateDiagram-v2
 
     #[test]
     fn mermaid_source_is_escaped() {
-        let html = render("```mermaid
+        let html = render(
+            "```mermaid
 graph TD
   A[\"</code><script>alert(1)</script>\"]
-```");
+```",
+        );
         assert!(!html.contains("<script"), "raw script leaked: {html}");
         assert!(html.contains("&lt;/code&gt;&lt;script&gt;"), "{html}");
     }
 
     #[test]
     fn mermaid_info_string_is_case_insensitive_and_takes_first_token() {
-        assert!(render("```Mermaid
+        assert!(render(
+            "```Mermaid
 graph TD
-```").contains("mermaid-block"));
-        assert!(render("```mermaid title
+```"
+        )
+        .contains("mermaid-block"));
+        assert!(render(
+            "```mermaid title
 graph TD
-```").contains("mermaid-block"));
+```"
+        )
+        .contains("mermaid-block"));
     }
 
     #[test]
     fn non_mermaid_fences_are_unchanged() {
-        let html = render("```rust
+        let html = render(
+            "```rust
 fn main() {}
-```");
+```",
+        );
         assert!(!html.contains("mermaid-block"), "{html}");
         assert!(html.contains("code-block__lang"), "{html}");
     }
 
     #[test]
     fn mermaid_only_message_is_not_blank() {
-        assert!(!is_blank("```mermaid
+        assert!(!is_blank(
+            "```mermaid
 graph TD
-```"));
+```"
+        ));
     }
 
     #[test]

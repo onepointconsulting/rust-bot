@@ -616,6 +616,8 @@ async fn run_agent(args: AgentArgs) -> Result<(), CliError> {
     init_runtime_logging(logs, None);
 
     let (config, workspace) = prepare_workspace(args.config.clone(), args.workspace.clone());
+    // Before the session picker, which draws the pointer icon.
+    crate::cli::icons::init_icon_style(&config.channels);
     // Resolved before Herdr starts: it reports the session id.
     let Some(session_id) = resolve_agent_session_id(&args, &config)? else {
         return Ok(());

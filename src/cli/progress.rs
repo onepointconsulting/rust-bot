@@ -5,6 +5,7 @@ use futures::lock::Mutex;
 
 use crate::agent::agent_loop::ProgressCallback;
 use crate::bus::outbound_events::ProgressKind;
+use crate::cli::icons::{Icon, IconStyle, current_icon_style, icon_for};
 use crate::cli::stream::StreamRenderer;
 use crate::config::schema::ChannelsConfig;
 
@@ -17,13 +18,20 @@ pub enum ProgressType {
 }
 
 impl ProgressType {
+    /// The icon for the active [`IconStyle`].
     pub(crate) fn icon(self) -> &'static str {
-        match self {
-            Self::Progress => "↳",
-            Self::ToolHint => "⚙",
-            Self::Image => "📷",
-            Self::Reasoning => "💭",
-        }
+        self.icon_in_style(current_icon_style())
+    }
+
+    /// The icon for an explicit style (keeps tests independent of the global).
+    fn icon_in_style(self, style: IconStyle) -> &'static str {
+        let icon = match self {
+            Self::Progress => Icon::Progress,
+            Self::ToolHint => Icon::Tool,
+            Self::Image => Icon::Image,
+            Self::Reasoning => Icon::Reasoning,
+        };
+        icon_for(icon, style)
     }
 }
 
@@ -98,4 +106,26 @@ pub(crate) fn create_on_progress(
             print_cli_progress_line(&mut renderer_guard, &content, progress_type);
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_in_ascii_style_is_ascii() {
+        for progress_type in [
+            ProgressType::Progress,
+            ProgressType::ToolHint,
+            ProgressType::Image,
+            ProgressType::Reasoning,
+        ] {
+            assert!(progress_type.icon_in_style(IconStyle::Ascii).is_ascii());
+        }
+        assert_eq!(ProgressType::ToolHint.icon_in_style(IconStyle::Ascii), "*");
+        assert_eq!(
+            ProgressType::Progress.icon_in_style(IconStyle::Unicode),
+            "↳"
+        );
+    }
 }

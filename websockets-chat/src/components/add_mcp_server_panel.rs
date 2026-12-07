@@ -13,7 +13,7 @@ pub const ADD_BUSY_KEY: &str = "+add-mcp-server";
 
 /// Hint under the name input.
 pub const NAME_HINT: &str =
-    "Letters, digits, _ - . and spaces. Must not be used by another server.";
+    "Letters, digits, _ - . and spaces. Must not be used by another server. Spaces and dots become _ in tool names, so prefer _ or -.";
 
 /// The message shown once the server `name` was written to the configuration file.
 pub fn success_message(name: &str) -> String {
