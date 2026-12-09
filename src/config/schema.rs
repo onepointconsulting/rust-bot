@@ -717,6 +717,10 @@ pub struct ProvidersConfig {
     #[garde(dive)]
     pub mistral: ProviderConfig,
 
+    #[serde(alias = "ollama")]
+    #[garde(dive)]
+    pub ollama: ProviderConfig,
+
     /// Named OpenAI-compatible, Responses or Anthropic endpoints added from the
     /// WebUI's Providers page. Model presets select one by its name. Names are
     /// checked by [`validate_custom_provider_names`].
@@ -734,6 +738,7 @@ impl ProvidersConfig {
     ///
     /// This is the Rust equivalent of Python's `getattr(self.providers, spec.name, None)`.
     pub fn get_by_name(&self, name: &str) -> Option<&ProviderConfig> {
+        println!("name: {}", name);
         match name {
             "custom" => Some(&self.custom),
             "azure_openai" => Some(&self.azure_openai),
@@ -744,6 +749,7 @@ impl ProvidersConfig {
             "groq" => Some(&self.groq),
             "together" => Some(&self.together),
             "mistral" => Some(&self.mistral),
+            "ollama" => Some(&self.ollama),
             other => self.custom_providers.get(other),
         }
     }
@@ -761,6 +767,7 @@ impl ProvidersConfig {
             "groq" => Some(&mut self.groq),
             "together" => Some(&mut self.together),
             "mistral" => Some(&mut self.mistral),
+            "ollama" => Some(&mut self.ollama),
             other => self.custom_providers.get_mut(other),
         }
     }
@@ -768,7 +775,7 @@ impl ProvidersConfig {
     /// Every provider slot with its config key (`"openrouter"`, `"azureOpenai"`, ...), mutably.
     ///
     /// Keys are the camelCase names under `providers` in `config.json`.
-    pub fn named_slots_mut(&mut self) -> [(&'static str, &mut ProviderConfig); 9] {
+    pub fn named_slots_mut(&mut self) -> [(&'static str, &mut ProviderConfig); 10] {
         [
             ("custom", &mut self.custom),
             ("azureOpenai", &mut self.azure_openai),
@@ -779,6 +786,7 @@ impl ProvidersConfig {
             ("groq", &mut self.groq),
             ("together", &mut self.together),
             ("mistral", &mut self.mistral),
+            ("ollama", &mut self.ollama),
         ]
     }
 }

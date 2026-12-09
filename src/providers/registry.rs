@@ -1,13 +1,23 @@
 /// Registry name of the Together AI provider.
 pub const PROVIDER_TOGETHER: &str = "together";
+pub const PROVIDER_OPENROUTER: &str = "openrouter";
 /// Registry name of the Mistral provider.
 pub const PROVIDER_MISTRAL: &str = "mistral";
+pub const PROVIDER_ANTHROPIC: &str = "anthropic";
+pub const PROVIDER_EDENAI: &str = "edenai";
+pub const PROVIDER_REQUESTY: &str = "requesty";
+pub const PROVIDER_NANOGPT: &str = "nanogpt";
+pub const PROVIDER_ZAI_SUBSCRIPTION: &str = "zai_subscription";
+pub const PROVIDER_XIAOMI_SUBSCRIPTION: &str = "xiaomi_subscription";
+pub const PROVIDER_OPENAI: &str = "openai";
+pub const PROVIDER_OLLAMA: &str = "ollama";
 
 pub const TOGETHER_API_BASE: &str = "https://api.together.xyz/v1";
 pub const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
 /// OpenAI-compatible base URL for Mistral. Must NOT include `/chat/completions`:
 /// the OpenAI-compatible provider appends that path itself.
 pub const MISTRAL_API_BASE: &str = "https://api.mistral.ai/v1";
+pub const PROVIDER_OLLAMA_API_BASE: &str = "http://localhost:11434/v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSpec {
@@ -118,8 +128,8 @@ pub fn providers() -> Vec<ProviderSpec> {
             ..ProviderSpec::default()
         },
         ProviderSpec {
-            name: "anthropic".to_string(),
-            keywords: vec!["anthropic".to_string(), "claude".to_string()],
+            name: PROVIDER_ANTHROPIC.to_string(),
+            keywords: vec![PROVIDER_ANTHROPIC.to_string(), "claude".to_string()],
             env_key: "ANTHROPIC_API_KEY".to_string(),
             display_name: "Anthropic".to_string(),
             backend: "anthropic".to_string(),
@@ -127,8 +137,8 @@ pub fn providers() -> Vec<ProviderSpec> {
             ..ProviderSpec::default()
         },
         ProviderSpec {
-            name: "openai".to_string(),
-            keywords: vec!["openai".to_string(), "gpt".to_string()],
+            name: PROVIDER_OPENAI.to_string(),
+            keywords: vec![PROVIDER_OPENAI.to_string(), "gpt".to_string()],
             env_key: "OPENAI_API_KEY".to_string(),
             display_name: "OpenAI".to_string(),
             backend: "openai_responses".to_string(),
@@ -176,6 +186,16 @@ pub fn providers() -> Vec<ProviderSpec> {
             backend: "openai_compat".to_string(),
             default_api_base: Some(MISTRAL_API_BASE.to_string()),
             detect_by_base_keyword: PROVIDER_MISTRAL.to_string(),
+            ..ProviderSpec::default()
+        },
+        ProviderSpec {
+            name: PROVIDER_OLLAMA.to_string(),
+            keywords: vec![PROVIDER_OLLAMA.to_string()],
+            env_key: "OLLAMA_API_KEY".to_string(),
+            display_name: "Ollama".to_string(),
+            backend: "openai_compat".to_string(),
+            default_api_base: Some(PROVIDER_OLLAMA_API_BASE.to_string()),
+            detect_by_base_keyword: PROVIDER_OLLAMA.to_string(),
             ..ProviderSpec::default()
         },
     ]

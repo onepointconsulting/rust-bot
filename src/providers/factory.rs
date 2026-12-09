@@ -17,16 +17,20 @@ use crate::providers::anthropic_provider::AnthropicProvider;
 use crate::providers::base::{LLMProvider, LLMProviderDyn};
 use crate::providers::openai_compat_provider::OpenAICompatProvider;
 use crate::providers::openai_responses_provider::OpenAIResponsesProvider;
-use crate::providers::registry::{ProviderSpec, find_by_name};
+use crate::providers::registry::{
+    PROVIDER_ANTHROPIC, PROVIDER_MISTRAL, PROVIDER_OLLAMA, PROVIDER_OPENAI, PROVIDER_OPENROUTER,
+    PROVIDER_TOGETHER, ProviderSpec, find_by_name,
+};
 
 /// Provider names [`create_provider_for`] accepts besides `"auto"`.
-const BUILDABLE_PROVIDERS: [&str; 6] = [
-    "openai",
+const BUILDABLE_PROVIDERS: [&str; 7] = [
+    PROVIDER_OPENAI,
     "custom",
-    "openrouter",
-    "together",
-    "anthropic",
-    "mistral",
+    PROVIDER_OPENROUTER,
+    PROVIDER_TOGETHER,
+    PROVIDER_ANTHROPIC,
+    PROVIDER_MISTRAL,
+    PROVIDER_OLLAMA,
 ];
 
 /// The configured API key when not blank, else the provider's environment variable

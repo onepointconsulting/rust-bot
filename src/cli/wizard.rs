@@ -24,7 +24,10 @@ use crate::config::schema::ProvidersConfig;
 use crate::providers::anthropic_provider::AnthropicProvider;
 use crate::providers::openai_compat_provider::OpenAICompatProvider;
 use crate::providers::registry::{
-    MISTRAL_API_BASE, PROVIDER_MISTRAL, PROVIDER_TOGETHER, TOGETHER_API_BASE,
+    MISTRAL_API_BASE, PROVIDER_ANTHROPIC, PROVIDER_EDENAI, PROVIDER_MISTRAL, PROVIDER_NANOGPT,
+    PROVIDER_OLLAMA, PROVIDER_OLLAMA_API_BASE, PROVIDER_OPENAI, PROVIDER_OPENROUTER,
+    PROVIDER_REQUESTY, PROVIDER_TOGETHER, PROVIDER_XIAOMI_SUBSCRIPTION, PROVIDER_ZAI_SUBSCRIPTION,
+    TOGETHER_API_BASE,
 };
 use crate::security::{DEFAULT_EXPIRES_IN_MONTHS, UserRole, generate_jwt_token};
 use crate::{
@@ -63,15 +66,6 @@ const SUBAGENT: &str = "Subagent";
 const VIEW_CONFIGURATION_SUMMARY: &str = "View Configuration Summary";
 const SAVE_AND_EXIT: &str = "Save and Exit";
 const EXIT_WITHOUT_SAVING: &str = "Exit Without Saving";
-
-const PROVIDER_OPENROUTER: &str = "openrouter";
-const PROVIDER_EDENAI: &str = "edenai";
-const PROVIDER_REQUESTY: &str = "requesty";
-const PROVIDER_ANTHROPIC: &str = "anthropic";
-const PROVIDER_NANOGPT: &str = "nanogpt";
-const PROVIDER_ZAI_SUBSCRIPTION: &str = "zai_subscription";
-const PROVIDER_XIAOMI_SUBSCRIPTION: &str = "xiaomi_subscription";
-const PROVIDER_OPENAI: &str = "openai";
 
 const WIZARD_OPTIONS: [&str; 14] = [
     LLM_PROVIDER,
@@ -216,6 +210,7 @@ pub fn choose_providers(config: &mut Config, advanced: bool) -> Result<Config, C
         PROVIDER_TOGETHER,
         PROVIDER_OPENAI,
         PROVIDER_MISTRAL,
+        PROVIDER_OLLAMA,
     ];
     let answer = Select::new(
         "Select a provider to configure API key and endpoint",
@@ -247,6 +242,7 @@ fn provider_config_slot(provider_name: &str) -> Option<&'static str> {
         PROVIDER_TOGETHER => Some(PROVIDER_TOGETHER),
         PROVIDER_OPENAI => Some(PROVIDER_OPENAI),
         PROVIDER_MISTRAL => Some(PROVIDER_MISTRAL),
+        PROVIDER_OLLAMA => Some(PROVIDER_OLLAMA),
         PROVIDER_EDENAI
         | PROVIDER_REQUESTY
         | PROVIDER_NANOGPT
@@ -267,6 +263,7 @@ fn provider_config_mut<'a>(
         PROVIDER_TOGETHER => Some(&mut config.providers.together),
         PROVIDER_OPENAI => Some(&mut config.providers.openai),
         PROVIDER_MISTRAL => Some(&mut config.providers.mistral),
+        PROVIDER_OLLAMA => Some(&mut config.providers.ollama),
         "custom" => Some(&mut config.providers.custom),
         _ => None,
     }
@@ -300,6 +297,7 @@ fn default_endpoint(provider_name: &str) -> &'static str {
         PROVIDER_TOGETHER => TOGETHER_API_BASE,
         PROVIDER_OPENAI => OpenAICompatProvider::DEFAULT_API_BASE,
         PROVIDER_MISTRAL => MISTRAL_API_BASE,
+        PROVIDER_OLLAMA => PROVIDER_OLLAMA_API_BASE,
         _ => "",
     }
 }
@@ -984,11 +982,12 @@ pub fn config_model(
         PROVIDER_MISTRAL,
         ("mistral-large-latest", "e.g. mistral-large-latest"),
     );
+    provider_map.insert(PROVIDER_OLLAMA, ("qwen3.8:27b", "e.g. qwen3.8:27b"));
     let (default_model, help_message) = if let Some(api_base) = &custom.api_base
         && (api_base.contains("z.ai") || api_base.contains("xiaomi"))
     {
         if api_base.contains("z.ai") {
-            ("glm-5.3-flash", "e.g. glm-5.3, glm-5.3-flash")
+            ("glm-5.3-flash", "e.g. glm-5.4, glm-5.3, glm-5.3-flash")
         } else {
             ("mimo-v2.6-pro", "e.g. mimo-v2.6, mimo-v2.6-flash")
         }
