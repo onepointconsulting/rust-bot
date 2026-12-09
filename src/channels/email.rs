@@ -9,183 +9,30 @@ use std::{
     sync::{Arc, LazyLock, Mutex, atomic::Ordering},
 };
 
-use futures::TryStreamExt;
-
 use crate::{
     bus::{events::OutboundMessage, outbound_events::OutboundEvent, queue::MessageBus},
-    channels::{
-        base::{BaseChannel, BaseChannelCommon},
-        types::MessageBytes,
-    },
+    channels::base::{BaseChannel, BaseChannelCommon},
     config::{channels::EmailConfig, paths::get_media_dir, schema::ChannelsConfig},
     security::workspace_requests::WorkspaceRequestHandler,
     session::manager::SessionManager,
-    utils::helpers::{detect_image_mime, safe_filename},
+    utils::{
+        helpers::{detect_image_mime, safe_filename},
+        imap_client::{ImapCredentials, ImapSession, open_imap_session},
+        mail_body,
+    },
 };
 
-use async_imap::{Client, Session};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{Attachment, Mailbox, MessageBuilder, MultiPart, SinglePart, header::ContentType},
     transport::smtp::authentication::Credentials,
 };
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail, addrparse_header, parse_mail};
-use native_tls::TlsConnector as NativeTlsConnector;
-use tokio::net::TcpStream;
-use tokio_native_tls::{TlsConnector, TlsStream};
 
 static BSPF_MATCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bspf\s*=\s*(pass|neutral)\b").unwrap());
 static BDKIM_MATCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bdkim\s*=\s*(pass|neutral)\b").unwrap());
-
-type ImapTlsStream = TlsStream<TcpStream>;
-
-/// Unauthenticated IMAP client over plain TCP or implicit TLS.
-#[allow(clippy::large_enum_variant)]
-enum ImapClient {
-    Plain(Client<TcpStream>),
-    Tls(Client<ImapTlsStream>),
-}
-
-/// Authenticated IMAP session over plain TCP or implicit TLS.
-#[allow(clippy::large_enum_variant)]
-enum ImapSession {
-    Plain(Session<TcpStream>),
-    Tls(Session<ImapTlsStream>),
-}
-
-impl ImapClient {
-    async fn login(self, config: &EmailConfig) -> Result<ImapSession, String> {
-        match self {
-            ImapClient::Plain(client) => client
-                .login(&config.imap_username, &config.imap_password)
-                .await
-                .map(ImapSession::Plain)
-                .map_err(|(e, _)| e.to_string()),
-            ImapClient::Tls(client) => client
-                .login(&config.imap_username, &config.imap_password)
-                .await
-                .map(ImapSession::Tls)
-                .map_err(|(e, _)| e.to_string()),
-        }
-    }
-}
-
-impl ImapSession {
-    async fn select_mailbox(&mut self, mailbox: &str) -> Result<(), String> {
-        match self {
-            ImapSession::Plain(session) => session
-                .select(mailbox)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-            ImapSession::Tls(session) => session
-                .select(mailbox)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-        }
-    }
-
-    async fn search(
-        &mut self,
-        criteria: &[&str],
-    ) -> Result<std::collections::HashSet<u32>, String> {
-        let query = if criteria.is_empty() {
-            "ALL".to_string()
-        } else {
-            criteria.join(" ")
-        };
-        let seqs = match self {
-            ImapSession::Plain(session) => session
-                .search(query.as_str())
-                .await
-                .map_err(|e| e.to_string())?,
-            ImapSession::Tls(session) => session
-                .search(query.as_str())
-                .await
-                .map_err(|e| e.to_string())?,
-        };
-        Ok(seqs)
-    }
-
-    async fn fetch(&mut self, imap_id: u32, query: &str) -> Result<MessageBytes, String> {
-        let imap_id_str = imap_id.to_string();
-        let fetches = match self {
-            ImapSession::Plain(session) => {
-                let stream = session
-                    .fetch(&imap_id_str, query)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stream
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| e.to_string())?
-            }
-            ImapSession::Tls(session) => {
-                let stream = session
-                    .fetch(&imap_id_str, query)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stream
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| e.to_string())?
-            }
-        };
-
-        let fetch = fetches
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("IMAP FETCH returned no message for id {imap_id}"))?;
-
-        let uid = fetch
-            .uid
-            .ok_or_else(|| format!("IMAP FETCH missing UID for id {imap_id}"))?;
-        let bytes = fetch
-            .body()
-            .ok_or_else(|| format!("IMAP FETCH missing body for id {imap_id}"))?
-            .to_vec();
-
-        Ok(MessageBytes::new(uid, bytes))
-    }
-
-    /// Mark message(s) with IMAP flags via `UID STORE` (e.g. `+FLAGS (\\Seen)`).
-    async fn uid_store(&mut self, uid: u32, query: &str) -> Result<(), String> {
-        let uid_str = uid.to_string();
-        match self {
-            ImapSession::Plain(session) => {
-                let stream = session
-                    .uid_store(&uid_str, query)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stream
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-            ImapSession::Tls(session) => {
-                let stream = session
-                    .uid_store(&uid_str, query)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stream
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn logout(&mut self) -> Result<(), String> {
-        match self {
-            ImapSession::Plain(session) => session.logout().await.map_err(|e| e.to_string()),
-            ImapSession::Tls(session) => session.logout().await.map_err(|e| e.to_string()),
-        }
-    }
-}
 
 /// Email channel.
 ///
@@ -297,8 +144,8 @@ impl EmailChannel {
             self.config.imap_mailbox.clone()
         };
 
-        let client = Self::connect_imap_client(&self.config).await?;
-        let mut session = client.login(&self.config).await?;
+        let credentials = ImapCredentials::from(&self.config);
+        let mut session = open_imap_session(&credentials).await?;
 
         let result = self
             .fetch_messages_once_with_session(
@@ -507,37 +354,6 @@ impl EmailChannel {
         Ok(())
     }
 
-    async fn connect_imap_client(config: &EmailConfig) -> Result<ImapClient, String> {
-        let addr = (config.imap_host.as_str(), config.imap_port);
-        let tls = TlsConnector::from(NativeTlsConnector::new().map_err(|e| e.to_string())?);
-
-        if config.imap_use_ssl {
-            // IMAP4_SSL equivalent
-            let tcp = TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
-            let tls_stream = tls
-                .connect(config.imap_host.as_str(), tcp)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut client = Client::new(tls_stream);
-            client
-                .read_response()
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "IMAP server closed before greeting".to_string())?;
-            Ok(ImapClient::Tls(client))
-        } else {
-            // IMAP4 equivalent (plain TCP)
-            let tcp = TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
-            let mut client = Client::new(tcp);
-            client
-                .read_response()
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "IMAP server closed before greeting".to_string())?;
-            Ok(ImapClient::Plain(client))
-        }
-    }
-
     /// Inspect `Authentication-Results` headers for SPF/DKIM pass (or neutral).
     ///
     /// Returns `(spf_pass, dkim_pass)`. Results are OR'd across multiple headers.
@@ -561,53 +377,9 @@ impl EmailChannel {
         (spf_pass, dkim_pass)
     }
 
-    /// Best-effort extraction of readable body text.
+    /// Best-effort extraction of readable body text (see [`mail_body::extract_text_body`]).
     fn extract_text_body(parsed: &ParsedMail<'_>) -> String {
-        if Self::is_multipart(parsed) {
-            let mut plain_parts: Vec<String> = Vec::new();
-            let mut html_parts: Vec<String> = Vec::new();
-
-            for part in parsed.parts() {
-                if part.get_content_disposition().disposition == DispositionType::Attachment {
-                    continue;
-                }
-
-                let content_type = part.ctype.mimetype.as_str();
-                let Ok(payload) = part.get_body() else {
-                    continue;
-                };
-
-                match content_type {
-                    "text/plain" => plain_parts.push(payload),
-                    "text/html" => html_parts.push(payload),
-                    _ => {}
-                }
-            }
-
-            if !plain_parts.is_empty() {
-                return plain_parts.join("\n\n").trim().to_string();
-            }
-            if !html_parts.is_empty() {
-                return Self::html_to_text(&html_parts.join("\n\n"))
-                    .trim()
-                    .to_string();
-            }
-            return String::new();
-        }
-
-        let Ok(payload) = parsed.get_body() else {
-            return String::new();
-        };
-
-        if parsed.ctype.mimetype == "text/html" {
-            Self::html_to_text(&payload).trim().to_string()
-        } else {
-            payload.trim().to_string()
-        }
-    }
-
-    fn html_to_text(raw_html: &str) -> String {
-        html2md::parse_html(raw_html)
+        mail_body::extract_text_body(parsed)
     }
 
     /// Extract and save email attachments to `media_dir`.
@@ -807,7 +579,7 @@ impl EmailChannel {
         let looks_like_html =
             content.trim_start().starts_with('<') && content.to_lowercase().contains("<html");
         let (plain, html) = if looks_like_html {
-            (Self::html_to_text(&content), content)
+            (mail_body::html_to_text(&content), content)
         } else {
             (
                 content.clone(),

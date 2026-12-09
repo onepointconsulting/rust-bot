@@ -12,6 +12,7 @@ A bot implementation initially based on [Nanobot](https://github.com/HKUDS/nanob
 - [Command line](#command-line) (see [docs/COMMAND_LINE.md](docs/COMMAND_LINE.md))
 - [Interactive console](#interactive-console) (including chat commands; see [docs/INTERACTIVE_CONSOLE.md](docs/INTERACTIVE_CONSOLE.md))
 - [Gmail support](#gmail-support) (see [docs/GMAIL_SUPPORT.md](docs/GMAIL_SUPPORT.md))
+- [IMAP tools](#imap-tools) (see [docs/IMAP_TOOLS.md](docs/IMAP_TOOLS.md))
 - [Configuration](#configuration)
 - [Deferred tools](#deferred-tools) (loading MCP tools on demand; see [docs/DEFERRED_TOOLS.md](docs/DEFERRED_TOOLS.md))
 - [Durability](#durability) (crash recovery; see [docs/DURABILITY.md](docs/DURABILITY.md))
@@ -219,6 +220,12 @@ The agent can read and send email through Gmail. Install the downloaded OAuth cl
 ---
 
 
+
+## IMAP tools
+
+Read-only email tools for any IMAP provider, with several named accounts (for example `work` and `personal`) and no Google Cloud app: `imap_accounts`, `imap_email_list`, `imap_email_search`, `imap_email_read` and `imap_email_download`. Reading never marks a message as read. Define the accounts under `tools.imap.accounts` in the config file (use an app password, or `${VAR}` for the password) and set `tools.imap.enable`. Microsoft 365 is not supported yet because it needs OAuth. See [docs/IMAP_TOOLS.md](docs/IMAP_TOOLS.md).
+
+---
 
 ## Configuration
 

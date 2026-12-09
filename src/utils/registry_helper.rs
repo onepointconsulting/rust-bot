@@ -13,6 +13,7 @@ use crate::{
             gmail::{GmailEmailDownloadTool, GmailEmailSendTool, GmailEmailsTool},
             gmail_oauth::gmail_unavailable_reason,
             image_generation::ImageGenerationTool,
+            imap::{imap_tools, imap_unavailable_reason},
             ocr::OcrTool,
             question::QuestionTool,
             registry::ToolRegistry,
@@ -24,7 +25,7 @@ use crate::{
     },
     bus::queue::MessageBus,
     config::schema::{
-        DocxToolConfig, GmailToolConfig, ImageGenerationToolConfig, OcrToolConfig,
+        DocxToolConfig, GmailToolConfig, ImageGenerationToolConfig, ImapToolConfig, OcrToolConfig,
         QuestionToolConfig, SkillsToolConfig, WebToolsConfig,
     },
 };
@@ -129,6 +130,37 @@ pub fn register_gmail_tools(
         gmail_config.clone(),
         workspace.to_path_buf(),
     )));
+    None
+}
+
+/// Config section name of the IMAP tools (`tools.imap`).
+pub const IMAP_TOOL_SECTION: &str = "imap";
+
+/// Register the read-only `imap_*` tools when `tools.imap.enable` is set and the
+/// accounts are usable (see [`imap_unavailable_reason`]).
+///
+/// When IMAP is enabled but unusable, registers nothing, logs a warning and returns
+/// it so the caller can show it to the user; the process keeps running. Returns
+/// `None` when IMAP is disabled or registered.
+pub fn register_imap_tools(
+    imap_config: &ImapToolConfig,
+    workspace: &Path,
+    tools: &mut ToolRegistry,
+) -> Option<ToolStartupWarning> {
+    if !imap_config.enable {
+        return None;
+    }
+    if let Some(reason) = imap_unavailable_reason(imap_config) {
+        log::warn!("{reason}");
+        return Some(ToolStartupWarning::new(IMAP_TOOL_SECTION, reason));
+    }
+    log::debug!(
+        "Registering IMAP tools for accounts: {}",
+        imap_config.account_names().join(", ")
+    );
+    for tool in imap_tools(imap_config, workspace) {
+        tools.register(tool);
+    }
     None
 }
 
@@ -266,6 +298,63 @@ mod tests {
             register_gmail_tools(&gmail_config_in(dir.path(), true), dir.path(), &mut tools);
         assert!(warning.is_none());
         for name in ["gmail", "gmail_email_send", "gmail_email_download"] {
+            assert!(tools.has(name), "{name} should be registered");
+        }
+    }
+
+    /// IMAP config with one complete account called `work`.
+    fn imap_config_with_account(enable: bool) -> ImapToolConfig {
+        let mut config = ImapToolConfig {
+            enable,
+            ..ImapToolConfig::default()
+        };
+        config.accounts.insert(
+            "work".to_string(),
+            crate::config::schema::ImapAccountConfig {
+                host: "imap.example.com".into(),
+                username: "me@example.com".into(),
+                password: "secret".into(),
+                ..Default::default()
+            },
+        );
+        config
+    }
+
+    #[test]
+    fn disabled_imap_registers_nothing_and_warns_nothing() {
+        let mut tools = ToolRegistry::new();
+        let warning =
+            register_imap_tools(&imap_config_with_account(false), Path::new("."), &mut tools);
+        assert!(warning.is_none());
+        assert!(!tools.has("imap_email_list"));
+    }
+
+    #[test]
+    fn enabled_imap_without_accounts_warns_instead_of_exiting() {
+        let mut tools = ToolRegistry::new();
+        let config = ImapToolConfig {
+            enable: true,
+            ..ImapToolConfig::default()
+        };
+        let warning = register_imap_tools(&config, Path::new("."), &mut tools).unwrap();
+        assert_eq!(warning.section, IMAP_TOOL_SECTION);
+        assert!(warning.message.contains("tools.imap.accounts"));
+        assert!(!tools.has("imap_accounts"));
+    }
+
+    #[test]
+    fn enabled_imap_with_an_account_registers_five_tools() {
+        let mut tools = ToolRegistry::new();
+        let warning =
+            register_imap_tools(&imap_config_with_account(true), Path::new("."), &mut tools);
+        assert!(warning.is_none());
+        for name in [
+            "imap_accounts",
+            "imap_email_list",
+            "imap_email_search",
+            "imap_email_read",
+            "imap_email_download",
+        ] {
             assert!(tools.has(name), "{name} should be registered");
         }
     }

@@ -21,7 +21,7 @@ use crate::{
     bus::{events::InboundMessage, queue::MessageBus},
     config::schema::{
         Config, DocxToolConfig, ExecToolConfig, GmailToolConfig, ImageGenerationToolConfig,
-        OcrToolConfig, SubagentConfig, WebToolsConfig,
+        ImapToolConfig, OcrToolConfig, SubagentConfig, WebToolsConfig,
     },
     providers::base::LLMProviderDyn,
     session::manager::SessionManager,
@@ -29,8 +29,8 @@ use crate::{
         prompt_templates::render_template,
         registry_helper::{
             filesystem_tool_scope, register_conversion_tools, register_filesystem_tools,
-            register_gmail_tools, register_image_generation_tools, register_ocr_tools,
-            register_web_tools,
+            register_gmail_tools, register_image_generation_tools, register_imap_tools,
+            register_ocr_tools, register_web_tools,
         },
         relative_time::format_relative_time,
     },
@@ -225,6 +225,7 @@ pub struct SubagentManager {
     pub web_config: WebToolsConfig,
     pub exec_config: ExecToolConfig,
     pub gmail_config: GmailToolConfig,
+    pub imap_config: ImapToolConfig,
     pub ocr_config: OcrToolConfig,
     pub docx_config: DocxToolConfig,
     pub image_generation_config: ImageGenerationToolConfig,
@@ -275,6 +276,7 @@ impl SubagentManager {
             web_config: web_config.unwrap_or_default(),
             exec_config: exec_config.unwrap_or_default(),
             gmail_config: gmail_config.unwrap_or_default(),
+            imap_config: ImapToolConfig::default(),
             ocr_config: ocr_config.unwrap_or_default(),
             docx_config: docx_config.unwrap_or_default(),
             image_generation_config: image_generation_config.unwrap_or_default(),
@@ -294,6 +296,12 @@ impl SubagentManager {
     /// what is running in the background.
     pub fn activity(&self) -> Arc<BackgroundActivity> {
         Arc::clone(&self.activity)
+    }
+
+    /// The `tools.imap` settings, so subagents get the same IMAP accounts as the parent.
+    pub fn with_imap_config(mut self, imap_config: ImapToolConfig) -> Self {
+        self.imap_config = imap_config;
+        self
     }
 
     /// Tools (by name) that subagents must not get, mirroring `tools.disabledTools`.
@@ -656,6 +664,7 @@ impl SubagentManager {
         register_web_tools(&self.web_config, &mut tools);
         // The parent loop already reported missing Gmail credentials at start-up.
         let _ = register_gmail_tools(&self.gmail_config, &self.workspace, &mut tools);
+        let _ = register_imap_tools(&self.imap_config, &self.workspace, &mut tools);
         register_ocr_tools(
             &self.ocr_config,
             &self.workspace,

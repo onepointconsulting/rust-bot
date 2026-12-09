@@ -7,6 +7,7 @@ use crate::{
         },
     },
     config::schema::GmailToolConfig,
+    utils::attachment_files::{limit_text, unique_attachment_path},
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -105,49 +106,6 @@ fn parse_filename_from_disposition(disposition: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn sanitize_attachment_filename(name: &str) -> String {
-    let sanitized: String = name
-        .chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    let sanitized = sanitized.trim().trim_start_matches('.');
-    if sanitized.is_empty() {
-        "attachment".to_string()
-    } else {
-        sanitized.to_string()
-    }
-}
-
-fn unique_attachment_path(dir: &Path, filename: &str) -> PathBuf {
-    let sanitized = sanitize_attachment_filename(filename);
-    let candidate = dir.join(&sanitized);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let path = Path::new(&sanitized);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("attachment");
-    let ext = path.extension().and_then(|e| e.to_str());
-    for n in 2.. {
-        let name = if let Some(ext) = ext {
-            format!("{stem}-{n}.{ext}")
-        } else {
-            format!("{stem}-{n}")
-        };
-        let candidate = dir.join(&name);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    unreachable!("exhausted attachment filename suffixes")
 }
 
 async fn fetch_attachment(
@@ -449,14 +407,7 @@ impl GmailEmailsTool {
     }
 
     fn limit_body(text: &str, body_limit: usize) -> String {
-        if body_limit == 0 {
-            return String::new();
-        }
-        if text.chars().count() <= body_limit {
-            return text.to_string();
-        }
-        let truncated: String = text.chars().take(body_limit).collect();
-        format!("{truncated}... (truncated)")
+        limit_text(text, body_limit)
     }
 
     fn format_message_line(
@@ -1262,29 +1213,6 @@ mod tests {
             GmailEmailsTool::decode_gmail_body_data_bytes(&encoded),
             Some(bytes)
         );
-    }
-
-    #[test]
-    fn sanitize_attachment_filename_strips_invalid_chars() {
-        assert_eq!(
-            sanitize_attachment_filename("report<>:\"|?*.pdf"),
-            "report_______.pdf"
-        );
-        assert_eq!(sanitize_attachment_filename("   "), "attachment");
-    }
-
-    #[test]
-    fn unique_attachment_path_deduplicates_collisions() {
-        let dir =
-            std::env::temp_dir().join(format!("gmail-attachment-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        std::fs::write(dir.join("report.pdf"), b"1").unwrap();
-        let second = unique_attachment_path(&dir, "report.pdf");
-        assert_eq!(
-            second.file_name().unwrap().to_str().unwrap(),
-            "report-2.pdf"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

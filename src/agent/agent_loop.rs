@@ -67,8 +67,8 @@ use crate::command::types::ChatCommand;
 use crate::command::{CommandRouter, builtin::register_builtin_commands};
 use crate::config::schema::{
     ChannelsConfig, Config, DocxToolConfig, DurabilityConfig, ExecToolConfig, GmailToolConfig,
-    ImageGenerationToolConfig, MCP_ALL_TOOLS, McpServerConfig, OcrToolConfig, QuestionToolConfig,
-    RESERVED_MODEL_PRESET_NAME, SkillsToolConfig, WebToolsConfig,
+    ImageGenerationToolConfig, ImapToolConfig, MCP_ALL_TOOLS, McpServerConfig, OcrToolConfig,
+    QuestionToolConfig, RESERVED_MODEL_PRESET_NAME, SkillsToolConfig, WebToolsConfig,
 };
 use crate::cron::CronService;
 use crate::providers::base::{LLMProviderDyn, LLMUsage};
@@ -93,7 +93,7 @@ use crate::session::manager::{Session, SessionManager};
 use crate::utils::helpers::{image_placeholder_text, strip_think, truncate_text};
 use crate::utils::registry_helper::{
     filesystem_tool_scope, register_conversion_tools, register_filesystem_tools,
-    register_gmail_tools, register_image_generation_tools, register_ocr_tools,
+    register_gmail_tools, register_image_generation_tools, register_imap_tools, register_ocr_tools,
     register_question_tool, register_skill_manage_tool, register_web_tools,
 };
 use crate::utils::runtime::EMPTY_FINAL_RESPONSE_MESSAGE;
@@ -602,6 +602,7 @@ impl AgentLoop {
         let web_config = tools_cfg.web.clone();
         let exec_config = tools_cfg.exec.clone();
         let gmail_config = tools_cfg.gmail.clone();
+        let imap_config = tools_cfg.imap.clone();
         let ocr_config = tools_cfg.ocr.clone();
         let docx_config = tools_cfg.docx.clone();
         let image_generation_config = tools_cfg.image_generation.clone();
@@ -657,6 +658,7 @@ impl AgentLoop {
                 Some(subagent_config.clone()),
                 Some(restrict_to_workspace),
             )
+            .with_imap_config(imap_config.clone())
             .with_disabled_tools(tools_cfg.disabled_tools.clone()),
         );
         let mut tools = ToolRegistry::new();
@@ -666,6 +668,7 @@ impl AgentLoop {
             &exec_config,
             &web_config,
             &gmail_config,
+            &imap_config,
             &ocr_config,
             &docx_config,
             &image_generation_config,
@@ -1084,6 +1087,7 @@ impl AgentLoop {
         exec_config: &ExecToolConfig,
         web_config: &WebToolsConfig,
         gmail_config: &GmailToolConfig,
+        imap_config: &ImapToolConfig,
         ocr_config: &OcrToolConfig,
         docx_config: &DocxToolConfig,
         image_generation_config: &ImageGenerationToolConfig,
@@ -1114,6 +1118,7 @@ impl AgentLoop {
         }
         register_web_tools(web_config, tools);
         startup_warnings.extend(register_gmail_tools(gmail_config, workspace, tools));
+        startup_warnings.extend(register_imap_tools(imap_config, workspace, tools));
         register_ocr_tools(
             ocr_config,
             workspace,

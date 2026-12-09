@@ -1,3 +1,4 @@
+pub mod attachment_files;
 pub mod cli;
 pub mod clipboard;
 pub mod embedded_gateway_ui;
@@ -8,7 +9,9 @@ pub mod exit_codes;
 pub mod fs;
 pub mod gitstore;
 pub mod helpers;
+pub mod imap_client;
 pub mod logo;
+pub mod mail_body;
 pub mod malloc_tuning;
 pub mod media_decode;
 pub mod path;

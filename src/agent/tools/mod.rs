@@ -7,6 +7,7 @@ pub mod gmail;
 pub mod gmail_oauth;
 pub mod goal;
 pub mod image_generation;
+pub mod imap;
 pub mod mcp;
 pub mod message;
 pub mod ocr;

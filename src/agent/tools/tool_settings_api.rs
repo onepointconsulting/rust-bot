@@ -24,9 +24,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent::tools::gmail_oauth::gmail_unavailable_reason;
+use crate::agent::tools::imap::imap_unavailable_reason;
 use crate::config::schema::{
     AcpConfig, Config, DocxToolConfig, ExecToolConfig, GmailToolConfig, ImageGenerationToolConfig,
-    OcrToolConfig, QuestionToolConfig, SkillsToolConfig, ToolsConfig, WebToolsConfig,
+    ImapToolConfig, OcrToolConfig, QuestionToolConfig, SkillsToolConfig, ToolsConfig,
+    WebToolsConfig,
 };
 
 /// Names of the toggle property of a tool section; shown as the switch, not a field.
@@ -56,6 +58,7 @@ fn editable_sections() -> Vec<Section> {
     vec![
         section_of::<ToolsConfig>(GENERAL_SECTION_KEY),
         section_of::<GmailToolConfig>("gmail"),
+        section_of::<ImapToolConfig>("imap"),
         section_of::<ImageGenerationToolConfig>("imageGeneration"),
         section_of::<OcrToolConfig>("ocr"),
         section_of::<DocxToolConfig>("docx"),
@@ -379,11 +382,12 @@ pub fn tool_settings_overview(tools: &ToolsConfig) -> Vec<ToolSettingsSummary> {
 }
 
 /// Why the enabled tool section `section` cannot run with the current files, or
-/// `None` when it can (or is switched off). Only Gmail has such a check today:
-/// its credential files must exist (see [`gmail_unavailable_reason`]).
+/// `None` when it can (or is switched off). Gmail needs its credential files (see
+/// [`gmail_unavailable_reason`]); IMAP needs usable accounts (see [`imap_unavailable_reason`]).
 pub fn section_unavailable_reason(tools: &ToolsConfig, section: &str) -> Option<String> {
     match section {
         "gmail" if tools.gmail.enable => gmail_unavailable_reason(&tools.gmail),
+        "imap" if tools.imap.enable => imap_unavailable_reason(&tools.imap),
         _ => None,
     }
 }
@@ -675,6 +679,7 @@ mod tests {
             [
                 "general",
                 "gmail",
+                "imap",
                 "imageGeneration",
                 "ocr",
                 "docx",
@@ -794,6 +799,34 @@ mod tests {
             section(&overview, "imageGeneration").tool_names,
             ["image_generation"]
         );
+    }
+
+    #[test]
+    fn imap_section_owns_its_tools_and_hides_the_accounts() {
+        let mut tools = ToolsConfig::default();
+        tools.imap.accounts.insert(
+            "work".to_string(),
+            crate::config::schema::ImapAccountConfig {
+                password: "never-shown".into(),
+                ..Default::default()
+            },
+        );
+        let overview = tool_settings_overview(&tools);
+        let imap = section(&overview, "imap");
+        assert_eq!(imap.tool_names.len(), 5);
+        assert!(imap.tool_names.contains(&"imap_email_read".to_string()));
+        assert!(imap.fields.iter().all(|field| field.name != "accounts"));
+        assert!(!format!("{overview:?}").contains("never-shown"));
+    }
+
+    #[test]
+    fn enabled_imap_without_accounts_is_unavailable() {
+        let mut tools = ToolsConfig::default();
+        tools.imap.enable = true;
+        let reason = section_unavailable_reason(&tools, "imap").unwrap();
+        assert!(reason.contains("tools.imap.accounts"));
+        tools.imap.enable = false;
+        assert!(section_unavailable_reason(&tools, "imap").is_none());
     }
 
     #[test]

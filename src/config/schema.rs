@@ -1355,6 +1355,180 @@ impl Default for GmailToolConfig {
     }
 }
 
+// ── ImapToolConfig ────────────────────────────────────────────────────────────
+
+fn default_imap_tool_enable() -> bool {
+    false
+}
+
+fn default_imap_max_results() -> u32 {
+    20
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+
+fn default_imap_tls() -> bool {
+    true
+}
+
+fn default_imap_mailbox() -> String {
+    "INBOX".to_string()
+}
+
+/// One IMAP mailbox login of the read-only IMAP tools (`tools.imap.accounts.<name>`).
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImapAccountConfig {
+    /// Host name of the IMAP server, e.g. `imap.gmail.com`.
+    pub host: String,
+    /// Port of the IMAP server (993 for TLS, 143 without). Default: 993.
+    #[serde(default = "default_imap_port")]
+    pub port: u16,
+    /// Connect over implicit TLS. Default: `true`.
+    #[serde(default = "default_imap_tls")]
+    pub tls: bool,
+    /// Login name, usually the mailbox address.
+    pub username: String,
+    /// Password or app password. `${VAR}` reads it from an environment variable.
+    pub password: String,
+    /// Mailbox used when a tool call names none. Default: `INBOX`.
+    #[serde(default = "default_imap_mailbox")]
+    pub mailbox: String,
+}
+
+impl Default for ImapAccountConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: default_imap_port(),
+            tls: default_imap_tls(),
+            username: String::new(),
+            password: String::new(),
+            mailbox: default_imap_mailbox(),
+        }
+    }
+}
+
+// Hand-written so that the password never reaches a log line (the tool config is logged).
+impl std::fmt::Debug for ImapAccountConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImapAccountConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("username", &self.username)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("mailbox", &self.mailbox)
+            .finish()
+    }
+}
+
+/// Read-only IMAP tools configuration: several named mailbox accounts.
+#[derive(Debug, Clone, Deserialize, Serialize, Validate, JsonSchema)]
+#[serde(rename_all = "camelCase", default)]
+#[schemars(extend(
+    "x-editable" = true,
+    "x-title" = "IMAP",
+    "x-tools" = [
+        "imap_accounts",
+        "imap_email_list",
+        "imap_email_search",
+        "imap_email_read",
+        "imap_email_download"
+    ]
+))]
+pub struct ImapToolConfig {
+    /// Enable or disable the IMAP tools. Accounts are defined in the config file
+    /// under `tools.imap.accounts`. Default: `false`.
+    #[serde(alias = "enable", default = "default_imap_tool_enable")]
+    #[garde(skip)]
+    pub enable: bool,
+
+    /// Maximum number of messages to return per list or search. Default: 20.
+    #[serde(alias = "max_results", default = "default_imap_max_results")]
+    #[garde(range(min = 1))]
+    #[schemars(range(min = 1))]
+    pub max_results: u32,
+
+    /// Folder that downloaded messages and attachments are saved in. Blank means
+    /// `emails/imap` inside the workspace.
+    #[serde(alias = "download_dir")]
+    #[garde(skip)]
+    pub download_dir: String,
+
+    /// Mailbox logins by name (for example `work`, `personal`). Edited in the
+    /// config file only.
+    #[garde(skip)]
+    #[schemars(skip)]
+    pub accounts: BTreeMap<String, ImapAccountConfig>,
+}
+
+impl ImapToolConfig {
+    /// Names of the configured accounts, in alphabetical order.
+    pub fn account_names(&self) -> Vec<&str> {
+        self.accounts.keys().map(String::as_str).collect()
+    }
+
+    /// The account a tool call refers to. `requested` may be omitted when exactly
+    /// one account is configured. An unknown name is an error that lists the valid ones.
+    pub fn resolve_account(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<(&str, &ImapAccountConfig), String> {
+        let valid_names = || self.account_names().join(", ");
+        match requested.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => self
+                .accounts
+                .get_key_value(name)
+                .map(|(name, account)| (name.as_str(), account))
+                .ok_or_else(|| {
+                    format!(
+                        "Error: unknown IMAP account '{name}'. Valid accounts: {}",
+                        valid_names()
+                    )
+                }),
+            None if self.accounts.len() == 1 => {
+                let (name, account) = self.accounts.iter().next().expect("one account");
+                Ok((name.as_str(), account))
+            }
+            None => Err(format!(
+                "Error: 'account' is required. Valid accounts: {}",
+                valid_names()
+            )),
+        }
+    }
+
+    /// Where downloads go: `download_dir` (with `~` expanded), else `emails/imap` in `workspace`.
+    pub fn download_root(&self, workspace: &Path) -> PathBuf {
+        let configured = self.download_dir.trim();
+        if configured.is_empty() {
+            workspace.join("emails").join("imap")
+        } else {
+            PathBuf::from(expand_tilde_path(configured).as_ref())
+        }
+    }
+}
+
+impl Default for ImapToolConfig {
+    fn default() -> Self {
+        Self {
+            enable: default_imap_tool_enable(),
+            max_results: default_imap_max_results(),
+            download_dir: String::new(),
+            accounts: BTreeMap::new(),
+        }
+    }
+}
+
 // ── DocxToolConfig ───────────────────────────────────────────────────────────
 
 /// DOCX conversion tool configuration.
@@ -1935,6 +2109,12 @@ pub struct ToolsConfig {
     #[schemars(skip)]
     pub gmail: GmailToolConfig,
 
+    /// Read-only IMAP tools with named accounts.
+    #[serde(alias = "imap")]
+    #[garde(dive)]
+    #[schemars(skip)]
+    pub imap: ImapToolConfig,
+
     #[serde(alias = "docx")]
     #[garde(dive)]
     #[schemars(skip)]
@@ -1981,6 +2161,7 @@ impl Default for ToolsConfig {
             mcp_servers: HashMap::new(),
             ssrf_whitelist: Vec::new(),
             gmail: GmailToolConfig::default(),
+            imap: ImapToolConfig::default(),
             docx: DocxToolConfig::default(),
             ocr: OcrToolConfig::default(),
             image_generation: ImageGenerationToolConfig::default(),
@@ -2695,6 +2876,114 @@ impl Default for AgentDefaults {
 
 #[cfg(test)]
 mod tests {
+    // ── tools.imap ────────────────────────────────────────────────────────────
+
+    const IMAP_CONFIG_JSON: &str = r#"{
+        "enable": true,
+        "maxResults": 5,
+        "accounts": {
+            "work": {"host": "imap.example.com", "username": "me@example.com", "password": "${IMAP_TEST_PASSWORD_WORK}"},
+            "personal": {"host": "imap.gmail.com", "port": 143, "tls": false,
+                         "username": "me@gmail.com", "password": "app-pw", "mailbox": "[Gmail]/All Mail"}
+        }
+    }"#;
+
+    fn sample_imap_config() -> ImapToolConfig {
+        serde_json::from_str(IMAP_CONFIG_JSON).unwrap()
+    }
+
+    #[test]
+    fn imap_config_is_off_with_no_accounts_by_default() {
+        let config = ImapToolConfig::default();
+        assert!(!config.enable);
+        assert!(config.accounts.is_empty());
+        assert_eq!(config.max_results, 20);
+        assert!(!ToolsConfig::default().imap.enable);
+    }
+
+    #[test]
+    fn imap_accounts_apply_per_field_defaults() {
+        let config = sample_imap_config();
+        let work = &config.accounts["work"];
+        assert_eq!(work.port, 993);
+        assert!(work.tls);
+        assert_eq!(work.mailbox, "INBOX");
+        let personal = &config.accounts["personal"];
+        assert_eq!(personal.port, 143);
+        assert!(!personal.tls);
+        assert_eq!(personal.mailbox, "[Gmail]/All Mail");
+    }
+
+    #[test]
+    fn imap_config_round_trips_through_json() {
+        let config = sample_imap_config();
+        let again: ImapToolConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(again.account_names(), ["personal", "work"]);
+        assert_eq!(again.accounts["personal"].password, "app-pw");
+        assert_eq!(again.max_results, 5);
+    }
+
+    #[test]
+    fn imap_password_placeholder_is_resolved_from_the_environment() {
+        unsafe { std::env::set_var("IMAP_TEST_PASSWORD_WORK", "from-env") };
+        let mut config = Config::default();
+        config.tools.imap = sample_imap_config();
+        let resolved = crate::config::loader::resolve_config_env_vars(&config).unwrap();
+        assert_eq!(resolved.tools.imap.accounts["work"].password, "from-env");
+    }
+
+    #[test]
+    fn imap_debug_output_never_shows_passwords() {
+        let text = format!("{:?}", sample_imap_config());
+        assert!(!text.contains("app-pw"));
+        assert!(!text.contains("IMAP_TEST_PASSWORD_WORK"));
+        assert!(text.contains("imap.gmail.com"));
+    }
+
+    #[test]
+    fn unknown_imap_account_lists_the_valid_names() {
+        let config = sample_imap_config();
+        let error = config.resolve_account(Some("nope")).unwrap_err();
+        assert!(error.contains("unknown IMAP account 'nope'"));
+        assert!(error.contains("personal, work"));
+    }
+
+    #[test]
+    fn imap_account_may_be_omitted_only_when_there_is_exactly_one() {
+        let mut config = sample_imap_config();
+        assert!(
+            config
+                .resolve_account(None)
+                .unwrap_err()
+                .contains("required")
+        );
+        assert!(config.resolve_account(Some("  ")).is_err());
+        config.accounts.remove("personal");
+        assert_eq!(config.resolve_account(None).unwrap().0, "work");
+        assert_eq!(config.resolve_account(Some("work")).unwrap().0, "work");
+    }
+
+    #[test]
+    fn imap_download_root_defaults_to_the_workspace() {
+        let mut config = ImapToolConfig::default();
+        let workspace = Path::new("workspace");
+        assert_eq!(
+            config.download_root(workspace),
+            workspace.join("emails").join("imap")
+        );
+        config.download_dir = "/data/mail".to_string();
+        assert_eq!(config.download_root(workspace), PathBuf::from("/data/mail"));
+    }
+
+    #[test]
+    fn imap_section_schema_is_editable_without_the_accounts_map() {
+        let schema = serde_json::to_value(schemars::schema_for!(ImapToolConfig)).unwrap();
+        assert_eq!(schema["x-editable"], true);
+        assert_eq!(schema["properties"]["maxResults"]["minimum"], 1);
+        assert!(schema["properties"].get("accounts").is_none());
+    }
+
     /// The tool config structs expose the metadata the settings UI relies on:
     /// editable flag, secret/env-var hints, choices, and numeric bounds.
     #[test]
