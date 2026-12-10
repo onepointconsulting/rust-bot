@@ -14,6 +14,7 @@ mod message_list;
 mod model_picker;
 mod model_presets_page;
 mod providers_page;
+mod queued_messages;
 mod reasoning_panel;
 mod segmented_toggle;
 mod settings_dialog;
@@ -39,6 +40,7 @@ pub use providers_page::{
     notice_for as provider_notice, ProviderAddRequest, ProviderExtras,
     ADD_BUSY_KEY as PROVIDER_ADD_BUSY_KEY,
 };
+pub use queued_messages::QueuedMessages;
 pub use reasoning_panel::ReasoningPanel;
 pub use settings_dialog::{ConfigSavedNotice, SettingsDialog};
 pub use settings_pages::{

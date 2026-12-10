@@ -700,6 +700,13 @@ pub fn ChatInput(
     draft: RwSignal<String>,
     on_send: impl Fn(OutgoingMessage) + 'static + Copy,
     #[prop(optional)] on_abort: Option<Callback<()>>,
+    /// When supplied, Enter/Send while `pending` hands the message to this
+    /// callback instead of being ignored. It returns whether the message was
+    /// accepted; on `false` (queue full) the draft is kept and `queue_full_hint`
+    /// is shown. Omitted (`web-chat`) keeps the send-is-ignored-while-pending
+    /// behaviour.
+    #[prop(optional)]
+    on_queue: Option<Callback<OutgoingMessage, bool>>,
     /// The process/session model-preset catalog, e.g. `["default", "fast"]`.
     /// Omitted or empty hides the picker entirely — `web-chat` (no gateway
     /// preset protocol) never sets this.
@@ -770,8 +777,11 @@ pub fn ChatInput(
         }
     });
 
+    let queue_full_shown = RwSignal::new(false);
+
     let send = move || {
-        if pending.get() {
+        let is_pending = pending.get();
+        if is_pending && on_queue.is_none() {
             return;
         }
         let text = draft.get().trim().to_string();
@@ -779,10 +789,24 @@ pub fn ChatInput(
         if text.is_empty() && current_attachments.is_empty() {
             return;
         }
-        on_send(OutgoingMessage {
+        let outgoing = OutgoingMessage {
             text,
             attachments: current_attachments,
-        });
+        };
+        match on_queue {
+            Some(queue) if is_pending => {
+                // Refused (queue full): keep the draft so nothing is lost.
+                let accepted = queue.run(outgoing);
+                queue_full_shown.set(!accepted);
+                if !accepted {
+                    return;
+                }
+            }
+            _ => {
+                queue_full_shown.set(false);
+                on_send(outgoing);
+            }
+        }
         draft.set(String::new());
         attachments.set(Vec::new());
         show_url_field.set(false);
@@ -883,6 +907,12 @@ pub fn ChatInput(
                 </div>
             </Show>
 
+            <Show when=move || queue_full_shown.get() && pending.get()>
+                <p class="mb-1 text-xs text-amber-700" role="status">
+                    "Queue full \u{2013} wait for the current turn before adding more."
+                </p>
+            </Show>
+
             <form
                 class="flex items-end gap-1.5"
                 on:submit=move |ev| {
@@ -963,7 +993,7 @@ pub fn ChatInput(
                             <button
                                 type="submit"
                                 disabled=move || {
-                                    pending.get()
+                                    (pending.get() && on_queue.is_none())
                                         || (draft.get().trim().is_empty()
                                             && attachments.get().is_empty())
                                 }

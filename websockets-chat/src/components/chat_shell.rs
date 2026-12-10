@@ -11,13 +11,13 @@ use leptos::prelude::*;
 use crate::components::{
     AskQuestionCard, ConfigSavedNotice, McpChangeRequest, McpPresetsPage, MessageList,
     SettingsActions, SettingsDialog, SettingsPanel, StartupWarningsBanner, SubagentsPage,
-    ToolApprovalCard, ToolGrantsBanner,
+    QueuedMessages, ToolApprovalCard, ToolGrantsBanner,
 };
 use crate::protocol::{StartupWarning, ToolApprovalGrant};
 use crate::shortcuts::{is_sidebar_toggle_shortcut, sidebar_shortcut_label};
 use crate::state::{
     background_banner, ConfigFileView, ConnectionStatus, MainView, PendingApproval,
-    PendingQuestion, ToolGrants,
+    PendingQuestion, QueuedMessage, ToolGrants,
 };
 
 /// Small dot + label in the header showing the gateway WebSocket's current
@@ -90,6 +90,17 @@ pub fn ChatShell(
     on_dismiss_startup_warnings: Callback<Vec<StartupWarning>>,
     draft: RwSignal<String>,
     on_send: impl Fn(OutgoingMessage) + 'static + Copy,
+    /// Messages typed while a turn runs, waiting to be sent in order.
+    #[prop(into)]
+    queued_messages: Signal<Vec<QueuedMessage>>,
+    /// Whether the queue is held back (after Stop or an error) until resumed.
+    #[prop(into)]
+    queue_paused: Signal<bool>,
+    /// Offer a mid-turn message to the queue; `false` means the queue is full.
+    on_queue: Callback<OutgoingMessage, bool>,
+    on_remove_queued: Callback<String>,
+    on_resume_queue: Callback<()>,
+    on_clear_queue: Callback<()>,
     on_new_chat: impl Fn() + 'static + Send + Sync + Copy,
     on_logout: impl Fn() + 'static + Copy,
     on_minimize: impl Fn() + 'static + Copy,
@@ -357,10 +368,18 @@ pub fn ChatShell(
                         on_free_text=Callback::new(move |text| on_answer_question_free_text(text))
                         on_chat_about=Callback::new(move |()| on_chat_about_question())
                     />
+                    <QueuedMessages
+                        queue=queued_messages
+                        paused=queue_paused
+                        on_remove=on_remove_queued
+                        on_resume=on_resume_queue
+                        on_clear=on_clear_queue
+                    />
                     <ChatInput
                         pending=pending
                         draft=draft
                         on_send=on_send
+                        on_queue=on_queue
                         on_abort=Callback::new(move |()| on_abort_turn())
                         model_presets=model_presets
                         selected_model_preset=selected_model_preset

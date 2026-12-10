@@ -978,6 +978,126 @@ pub fn question_gone_message(detail: &str) -> Option<&'static str> {
     )
 }
 
+/// Most messages the composer will hold while a turn is running.
+pub const MAX_QUEUED_MESSAGES: usize = 5;
+
+/// A message typed while a turn was running, held client-side until the turn
+/// ends. It is deliberately *not* sent early: the gateway's `user` event for a
+/// mid-turn message would overwrite the active turn id and mis-attribute the
+/// running turn's streaming events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueuedMessage {
+    /// Unique within the queue; lets the UI remove one specific entry.
+    pub id: String,
+    pub text: String,
+    pub attachments: Vec<ImageAttachment>,
+}
+
+impl QueuedMessage {
+    /// Single-line label for the queue list: the text, or a placeholder when
+    /// the message is attachments only.
+    pub fn preview(&self) -> String {
+        let first_line = self.text.lines().next().unwrap_or("").trim();
+        if first_line.is_empty() {
+            format!("[{} image(s)]", self.attachments.len())
+        } else {
+            first_line.to_string()
+        }
+    }
+}
+
+/// Returned by [`enqueue`] when [`MAX_QUEUED_MESSAGES`] are already held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueFull;
+
+/// Append `message` to the queue, refusing once the cap is reached.
+pub fn enqueue(queue: &mut Vec<QueuedMessage>, message: QueuedMessage) -> Result<(), QueueFull> {
+    if queue.len() >= MAX_QUEUED_MESSAGES {
+        return Err(QueueFull);
+    }
+    queue.push(message);
+    Ok(())
+}
+
+/// Remove and return the oldest queued message (FIFO).
+pub fn pop_next(queue: &mut Vec<QueuedMessage>) -> Option<QueuedMessage> {
+    if queue.is_empty() {
+        None
+    } else {
+        Some(queue.remove(0))
+    }
+}
+
+/// Remove the queued message with `id`; returns whether one was removed.
+pub fn remove_queued(queue: &mut Vec<QueuedMessage>, id: &str) -> bool {
+    let before = queue.len();
+    queue.retain(|message| message.id != id);
+    queue.len() != before
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn message(id: &str) -> QueuedMessage {
+        QueuedMessage {
+            id: id.to_string(),
+            text: format!("text {id}"),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn enqueue_accepts_up_to_the_cap_then_refuses() {
+        let mut queue = Vec::new();
+        for index in 0..MAX_QUEUED_MESSAGES {
+            assert_eq!(enqueue(&mut queue, message(&index.to_string())), Ok(()));
+        }
+        assert_eq!(enqueue(&mut queue, message("extra")), Err(QueueFull));
+        assert_eq!(queue.len(), MAX_QUEUED_MESSAGES);
+    }
+
+    #[test]
+    fn pop_next_is_first_in_first_out() {
+        let mut queue = vec![message("a"), message("b")];
+        assert_eq!(pop_next(&mut queue).map(|m| m.id), Some("a".to_string()));
+        assert_eq!(pop_next(&mut queue).map(|m| m.id), Some("b".to_string()));
+        assert_eq!(pop_next(&mut queue), None);
+    }
+
+    #[test]
+    fn popping_frees_room_under_the_cap() {
+        let mut queue: Vec<_> = (0..MAX_QUEUED_MESSAGES)
+            .map(|index| message(&index.to_string()))
+            .collect();
+        pop_next(&mut queue);
+        assert_eq!(enqueue(&mut queue, message("new")), Ok(()));
+    }
+
+    #[test]
+    fn remove_queued_drops_only_the_named_message() {
+        let mut queue = vec![message("a"), message("b"), message("c")];
+        assert!(remove_queued(&mut queue, "b"));
+        let ids: Vec<_> = queue.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c"]);
+        assert!(!remove_queued(&mut queue, "missing"));
+        assert_eq!(queue.len(), 2);
+    }
+
+    #[test]
+    fn preview_uses_first_line_or_an_attachment_placeholder() {
+        let mut queued = message("a");
+        queued.text = "first\nsecond".to_string();
+        assert_eq!(queued.preview(), "first");
+        queued.text = "  ".to_string();
+        queued.attachments = vec![ImageAttachment {
+            url: "https://x/y.png".to_string(),
+            label: None,
+        }];
+        assert_eq!(queued.preview(), "[1 image(s)]");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

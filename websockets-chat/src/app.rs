@@ -526,6 +526,28 @@ struct WsContext {
     /// card above the composer. Cleared on `question_resolved` and wherever
     /// the turn itself ends (see [`clear_turn_prompts`]).
     pending_question: RwSignal<Option<state::PendingQuestion>>,
+    /// Messages typed while a turn was running, sent one at a time (oldest
+    /// first) as each turn ends. In memory only: lost on page reload.
+    queued_messages: RwSignal<Vec<state::QueuedMessage>>,
+    /// While `true` the queue is held back instead of draining — set when a
+    /// turn ends by Stop/error (the user may no longer want the follow-ups) or
+    /// the connection re-attached (the chat's real state is unknown).
+    queue_paused: RwSignal<bool>,
+}
+
+/// Drop every queued message and un-pause. Called wherever the chat the
+/// queue was typed for goes away (new chat, session switch, logout).
+fn clear_message_queue(ctx: &WsContext) {
+    ctx.queued_messages.set(Vec::new());
+    ctx.queue_paused.set(false);
+}
+
+/// Hold queued messages back after an abnormal turn end. A no-op on an empty
+/// queue, so a stale pause can't swallow the next message queued later.
+fn pause_message_queue(ctx: &WsContext) {
+    if !ctx.queued_messages.get_untracked().is_empty() {
+        ctx.queue_paused.set(true);
+    }
 }
 
 /// Drop the approval/question cards. Called alongside every `active_turn_id`
@@ -829,6 +851,7 @@ fn handle_turn_aborted(ctx: &WsContext, turn_id: Option<String>) {
     update_entries(ctx, |entries, index| {
         state::apply_turn_aborted(entries, index, &active_turn_id);
     });
+    pause_message_queue(ctx);
     ctx.active_turn_id.set(None);
     clear_turn_prompts(ctx);
     ctx.split_stream_on_next_delta.set(false);
@@ -1053,6 +1076,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
                     state::apply_stream_end(entries, index, &turn_id, None);
                 });
             }
+            pause_message_queue(ctx);
             ctx.active_turn_id.set(None);
             clear_turn_prompts(ctx);
             ctx.split_stream_on_next_delta.set(false);
@@ -1077,6 +1101,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             ctx.tool_grants.set(state::ToolGrants::default());
             ctx.background_hint.set(None);
             ctx.turn_index.set(HashMap::new());
+            pause_message_queue(ctx);
             ctx.active_turn_id.set(None);
             // A still-open request is re-sent right after `attached`.
             clear_turn_prompts(ctx);
@@ -2729,6 +2754,7 @@ fn reset_local_transcript(ctx: &WsContext) {
     ctx.entries.set(Vec::new());
     ctx.next_id.set(0);
     ctx.turn_index.set(HashMap::new());
+    clear_message_queue(ctx);
     ctx.active_turn_id.set(None);
     clear_turn_prompts(ctx);
     ctx.chat_id.set(None);
@@ -2841,6 +2867,7 @@ fn handle_session_cleared(ctx: &WsContext, chat_id: String) {
     ctx.entries.set(Vec::new());
     ctx.next_id.set(0);
     ctx.turn_index.set(HashMap::new());
+    clear_message_queue(ctx);
     ctx.active_turn_id.set(None);
     clear_turn_prompts(ctx);
     ctx.split_stream_on_next_delta.set(false);
@@ -3069,6 +3096,8 @@ pub fn App() -> impl IntoView {
     let pending_approval = RwSignal::new(None::<state::PendingApproval>);
     let tool_grants = RwSignal::new(state::ToolGrants::default());
     let pending_question = RwSignal::new(None::<state::PendingQuestion>);
+    let queued_messages = RwSignal::new(Vec::<state::QueuedMessage>::new());
+    let queue_paused = RwSignal::new(false);
 
     let ws_context = WsContext {
         token,
@@ -3124,6 +3153,8 @@ pub fn App() -> impl IntoView {
         pending_approval,
         tool_grants,
         pending_question,
+        queued_messages,
+        queue_paused,
     };
 
     // Session restored from a previous page load: reopen the WebSocket so a
@@ -3184,6 +3215,7 @@ pub fn App() -> impl IntoView {
                     next_id.set(0);
                     turn_index.set(HashMap::new());
                     active_turn_id.set(None);
+                    clear_message_queue(&ws_context);
                     pending_approval.set(None);
                     pending_question.set(None);
                     tool_grants.set(state::ToolGrants::default());
@@ -3224,6 +3256,7 @@ pub fn App() -> impl IntoView {
         next_id.set(0);
         turn_index.set(HashMap::new());
         active_turn_id.set(None);
+        clear_message_queue(&ws_context);
         pending_approval.set(None);
         pending_question.set(None);
         tool_grants.set(state::ToolGrants::default());
@@ -3277,6 +3310,68 @@ pub fn App() -> impl IntoView {
             "Failed to encode the outgoing message.",
         );
     };
+
+    // Send the oldest queued message now. Only call while idle. Without a chat
+    // to send on, pause and keep the message rather than lose it in `do_send`.
+    let send_next_queued = move || {
+        if queued_messages.with_untracked(|queue| queue.is_empty()) {
+            return;
+        }
+        if chat_id.get_untracked().is_none() {
+            queue_paused.set(true);
+            return;
+        }
+        let mut next = None;
+        queued_messages.update(|queue| next = state::pop_next(queue));
+        if let Some(message) = next {
+            do_send(OutgoingMessage {
+                text: message.text,
+                attachments: message.attachments,
+            });
+        }
+    };
+
+    // Drain on the active turn's busy -> idle edge. `do_send` marks the chat
+    // busy again, so exactly one queued message is sent per turn end.
+    Effect::new(move |was_pending: Option<bool>| {
+        let is_pending = active_turn_id.with(|turn| turn.is_some());
+        if was_pending == Some(true) && !is_pending && !queue_paused.get_untracked() {
+            send_next_queued();
+        }
+        is_pending
+    });
+
+    let on_queue_message = Callback::new(move |outgoing: OutgoingMessage| {
+        let queued = state::QueuedMessage {
+            id: Uuid::new_v4().to_string(),
+            text: outgoing.text,
+            attachments: outgoing.attachments,
+        };
+        let mut result = Ok(());
+        queued_messages.update(|queue| {
+            if queue.is_empty() {
+                // A pause belongs to the messages it held, not the next ones.
+                queue_paused.set(false);
+            }
+            result = state::enqueue(queue, queued);
+        });
+        result.is_ok()
+    });
+    let on_remove_queued = Callback::new(move |id: String| {
+        queued_messages.update(|queue| {
+            state::remove_queued(queue, &id);
+        });
+        if queued_messages.with_untracked(|queue| queue.is_empty()) {
+            queue_paused.set(false);
+        }
+    });
+    let on_resume_queue = Callback::new(move |()| {
+        queue_paused.set(false);
+        if active_turn_id.with_untracked(|turn| turn.is_none()) {
+            send_next_queued();
+        }
+    });
+    let on_clear_queue = Callback::new(move |()| clear_message_queue(&ws_context));
 
     let do_new_chat = move || start_new_chat(&ws_context);
 
@@ -3507,6 +3602,12 @@ pub fn App() -> impl IntoView {
                     })
                     draft=composer_draft
                     on_send=do_send
+                    queued_messages=queued_messages
+                    queue_paused=queue_paused
+                    on_queue=on_queue_message
+                    on_remove_queued=on_remove_queued
+                    on_resume_queue=on_resume_queue
+                    on_clear_queue=on_clear_queue
                     on_new_chat=do_new_chat
                     on_logout=do_logout
                     on_minimize=close_chat
