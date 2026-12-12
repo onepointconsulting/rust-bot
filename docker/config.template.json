@@ -152,7 +152,7 @@
       "pathAppend": "",
       "sandbox": ""
     },
-    "restrictToWorkspace": false,
+    "restrictToWorkspace": true,
     "disabledTools": [],
     "confirmBeforeExecute": false,
     "mcpServers": {},
