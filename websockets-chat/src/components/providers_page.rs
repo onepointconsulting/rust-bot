@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 
 use chat_ui::models::{
+    OLLAMA_CONTEXT_HINT, OLLAMA_PROVIDER,
     BackendChoice, DedicatedProviderChoice, ProviderChange, ProviderSummary, ToolConfigSummary,
     ToolFieldSummary,
 };
@@ -196,9 +197,9 @@ pub fn row_subline(row: &ProviderSummary) -> String {
 
 /// The amber line under a row with no API key from either source, or `None`. A custom
 /// provider has no environment variable and may not need a key (a local server), so it
-/// gets no warning.
+/// gets no warning; neither does a dedicated local provider such as Ollama.
 pub fn missing_key_note(row: &ProviderSummary) -> Option<String> {
-    if row.api_key_configured || row.env_var_set {
+    if !row.requires_api_key || row.api_key_configured || row.env_var_set {
         return None;
     }
     row.env_var
@@ -661,6 +662,7 @@ fn ProviderRowView(
     let title = row_title(&row);
     let subline = row_subline(&row);
     let key_note = missing_key_note(&row);
+    let ollama_note = row.name == OLLAMA_PROVIDER;
     let can_edit = can_modify && row.form.is_some();
     let name_for_edit = row.name.clone();
     let name_for_form = row.name.clone();
@@ -682,6 +684,8 @@ fn ProviderRowView(
                     <p class="break-words text-sm text-slate-500">{subline}</p>
                     {key_note
                         .map(|note| view! { <p class="mt-1 text-xs font-medium text-amber-700">{note}</p> })}
+                    {ollama_note
+                        .then(|| view! { <p class="mt-1 text-xs text-slate-500">{OLLAMA_CONTEXT_HINT}</p> })}
                 </div>
                 {can_modify
                     .then(|| {
@@ -1037,6 +1041,7 @@ mod tests {
             default_api_base: Some("https://api.anthropic.com".to_string()),
             backend: None,
             backend_default: "anthropic".to_string(),
+            requires_api_key: true,
             api_key_configured: true,
             env_var: Some("ANTHROPIC_API_KEY".to_string()),
             env_var_set: false,
@@ -1095,6 +1100,7 @@ mod tests {
             env_var: format!("{}_API_KEY", name.to_uppercase()),
             env_var_set: false,
             default_api_base: None,
+            requires_api_key: true,
             configured,
         }
     }
@@ -1147,6 +1153,15 @@ mod tests {
         );
         dedicated.env_var_set = true;
         assert_eq!(missing_key_note(&dedicated), None, "the variable is set");
+    }
+
+    #[test]
+    fn a_provider_that_needs_no_key_is_not_warned_about() {
+        let mut ollama = row("ollama", "dedicated");
+        ollama.api_key_configured = false;
+        ollama.env_var = Some("OLLAMA_API_KEY".to_string());
+        ollama.requires_api_key = false;
+        assert_eq!(missing_key_note(&ollama), None);
     }
 
     #[test]

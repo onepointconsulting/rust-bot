@@ -36,16 +36,17 @@ use crate::config::schema::{
     is_reserved_provider_name,
 };
 use crate::providers::model_catalog::default_api_base_of;
-use crate::providers::registry::{PROVIDER_MISTRAL, find_by_name};
+use crate::providers::registry::{PROVIDER_MISTRAL, PROVIDER_OLLAMA, find_by_name};
 
 /// The providers the "Dedicated model provider" tab offers: the ones the factory can
 /// build from a built-in slot, in the order the tab lists them.
-pub const DEDICATED_PROVIDERS: [&str; 5] = [
+pub const DEDICATED_PROVIDERS: [&str; 6] = [
     "openai",
     "anthropic",
     "openrouter",
     "together",
     PROVIDER_MISTRAL,
+    PROVIDER_OLLAMA,
 ];
 
 /// The legacy single custom slot (`providers.custom`), listed as a custom provider.
@@ -106,6 +107,9 @@ pub struct ProviderRow {
     pub backend: Option<String>,
     /// The API used when `backend` is not set.
     pub backend_default: String,
+    /// Whether the provider needs an API key at all (`false` for local providers such
+    /// as Ollama), so the page does not warn about a missing one.
+    pub requires_api_key: bool,
     /// Whether an API key is stored (a `${VAR}` placeholder counts).
     pub api_key_configured: bool,
     /// The environment variable that supplies the key when none is stored.
@@ -131,6 +135,8 @@ pub struct DedicatedProviderChoice {
     pub env_var: String,
     pub env_var_set: bool,
     pub default_api_base: Option<String>,
+    /// Whether the provider needs an API key (`false` for local providers such as Ollama).
+    pub requires_api_key: bool,
     /// Whether it already has a row (it cannot be added twice).
     pub configured: bool,
 }
@@ -315,6 +321,7 @@ fn provider_row(
             || ProviderBackend::OpenAiCompat.config_name().to_string(),
             |spec| spec.backend.clone(),
         ),
+        requires_api_key: !spec.as_ref().is_some_and(|spec| spec.is_local),
         api_key_configured: !slot.api_key.trim().is_empty(),
         env_var_set: env_var.as_deref().is_some_and(env_is_set),
         env_var,
@@ -404,6 +411,7 @@ pub fn providers_overview(
             configured: rows.iter().any(|row| row.name == *name),
             env_var_set: !spec.env_key.is_empty() && env_is_set(&spec.env_key),
             default_api_base: default_api_base_of(&spec),
+            requires_api_key: !spec.is_local,
             label: spec.display_name,
             env_var: spec.env_key,
         })
@@ -939,6 +947,46 @@ mod tests {
     }
 
     #[test]
+    fn ollama_is_offered_without_needing_an_api_key() {
+        let overview = providers_overview(BLANK_CONFIG, false, &none_set).unwrap();
+        let ollama = overview
+            .dedicated_choices
+            .iter()
+            .find(|choice| choice.name == "ollama")
+            .expect("ollama is offered");
+        assert!(!ollama.requires_api_key);
+        assert!(!ollama.configured);
+        assert_eq!(
+            ollama.default_api_base.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+        assert!(
+            overview
+                .dedicated_choices
+                .iter()
+                .filter(|choice| choice.name != "ollama")
+                .all(|choice| choice.requires_api_key)
+        );
+    }
+
+    #[test]
+    fn an_added_ollama_provider_gets_a_row_that_needs_no_key() {
+        let saved = added(
+            BLANK_CONFIG,
+            ProviderKind::Dedicated,
+            "ollama",
+            &HashMap::new(),
+        )
+        .unwrap();
+        let overview = providers_overview(&saved, false, &none_set).unwrap();
+        let ollama = row(&overview, "ollama");
+        assert!(!ollama.requires_api_key);
+        assert!(!ollama.api_key_configured);
+        assert_eq!(ollama.label, "Ollama");
+        assert_eq!(ollama.api_base, ollama.default_api_base);
+    }
+
+    #[test]
     fn the_protocol_choices_start_with_automatic() {
         let overview = providers_overview(BLANK_CONFIG, false, &none_set).unwrap();
         let values: Vec<&str> = overview
@@ -1005,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_dedicated_providers_can_be_added_once() {
+    fn only_the_dedicated_providers_can_be_added_once() {
         let values = HashMap::new();
         assert_eq!(
             added(BLANK_CONFIG, ProviderKind::Dedicated, "gemini", &values),

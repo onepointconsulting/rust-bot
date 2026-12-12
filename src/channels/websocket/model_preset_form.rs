@@ -152,10 +152,14 @@ pub fn active_preset_name(config: &Config) -> String {
 }
 
 /// Whether `provider` has no API key in `config` (for `auto`: no provider it could pick
-/// has one). Unknown provider names count as having none.
+/// has one). Unknown provider names count as having none. Local providers such as
+/// Ollama need no key, so they never lack one.
 pub fn provider_lacks_api_key(config: &Config, provider: &str) -> bool {
     if provider == "auto" {
         return try_auto_provider_selection(config).is_err();
+    }
+    if find_by_name(provider).is_some_and(|spec| spec.is_local) {
+        return false;
     }
     config.providers.get_by_name(provider).is_none_or(|slot| {
         configured_or_env_api_key(slot, find_by_name(provider).as_ref()).is_none()
@@ -629,7 +633,7 @@ mod tests {
         assert_eq!(field(&form, "model").kind, FieldKind::Text);
         assert!(matches!(
             field(&form, "provider").kind,
-            FieldKind::Choice { ref choices } if choices.len() == 7
+            FieldKind::Choice { ref choices } if choices.len() == 8
         ));
         assert!(matches!(
             field(&form, "temperature").kind,
@@ -738,6 +742,16 @@ mod tests {
                 .contains(&"anthropic".to_string())
         );
         assert!(!overview.providers_without_key.contains(&"auto".to_string()));
+    }
+
+    #[test]
+    fn ollama_never_lacks_an_api_key_but_an_unkeyed_openai_does() {
+        let config = Config::default();
+        assert!(!provider_lacks_api_key(&config, "ollama"));
+        assert!(
+            provider_lacks_api_key(&config, "openai")
+                == !std::env::var("OPENAI_API_KEY").is_ok_and(|k| !k.trim().is_empty())
+        );
     }
 
     #[test]

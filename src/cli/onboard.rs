@@ -355,7 +355,7 @@ fn default_preset_name(config: &Config) -> &'static str {
         "together-model"
     } else if !config.providers.openai.api_key.is_empty() {
         "openai-model"
-    } else if !config.providers.openai.api_key.is_empty() {
+    } else if !config.providers.mistral.api_key.is_empty() {
         "mistral-model"
     } else if !config.providers.ollama.api_key.is_empty() {
         "ollama-model"

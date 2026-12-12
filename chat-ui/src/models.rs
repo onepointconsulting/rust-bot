@@ -350,6 +350,18 @@ pub struct ModelPresetSummary {
     pub form: Option<ToolConfigSummary>,
 }
 
+/// Name of the Ollama provider in the gateway's provider lists.
+pub const OLLAMA_PROVIDER: &str = "ollama";
+
+/// Shown wherever an Ollama provider or preset is listed: Ollama's OpenAI-compatible
+/// endpoint cannot set the context size, so it must be raised on the Ollama side.
+pub const OLLAMA_CONTEXT_HINT: &str = "Ollama defaults to a 4096-token context. Set OLLAMA_CONTEXT_LENGTH or a Modelfile num_ctx, and match Context window tokens to it.";
+
+/// Serde default of `requires_api_key`: providers need a key unless the gateway says not.
+fn default_requires_api_key() -> bool {
+    true
+}
+
 /// One row of the Settings dialog's Providers page, as surfaced by the gateway's
 /// `providers` event. Never carries an API key: only whether one is stored.
 ///
@@ -376,6 +388,10 @@ pub struct ProviderSummary {
     /// The API protocol used when none is configured.
     #[serde(default)]
     pub backend_default: String,
+    /// Whether the provider needs an API key at all (`false` for local providers such
+    /// as Ollama). Defaults to `true` for gateways that do not send it.
+    #[serde(default = "default_requires_api_key")]
+    pub requires_api_key: bool,
     /// Whether an API key is stored.
     #[serde(default)]
     pub api_key_configured: bool,
@@ -412,6 +428,9 @@ pub struct DedicatedProviderChoice {
     pub env_var_set: bool,
     #[serde(default)]
     pub default_api_base: Option<String>,
+    /// Whether the provider needs an API key (`false` for local providers such as Ollama).
+    #[serde(default = "default_requires_api_key")]
+    pub requires_api_key: bool,
     /// Whether it already has a row (it cannot be added twice).
     #[serde(default)]
     pub configured: bool,

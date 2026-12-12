@@ -27,7 +27,6 @@ use crate::{
     security::workspace_access::WorkspaceAccessMode,
     session::goal_state::{self, GoalUpdateAction},
     utils::{
-        cli::convert_text_to_markdown,
         gitstore::{CommitInfo, GitStore},
         helpers::build_status_content,
         restart::restart_with_notice,
@@ -1209,7 +1208,9 @@ impl CommandHandler for CmdTools {
         let (_session_manager, session) = ctx.lock_session_manager_and_session(agent_loop);
         let registry = agent_loop.tools_for_session(Some(&session));
         let content = format_tool_list(&tool_summaries_for_view(&registry));
-        reply_as_text(ctx, convert_text_to_markdown(&content))
+        // Raw markdown: the web UI renders it natively and the CLI styles it itself.
+        // Pre-rendering to ANSI here leaks escape codes into non-terminal channels.
+        reply_as_markdown(ctx, content)
     }
 }
 
@@ -1231,7 +1232,7 @@ fn format_tool_list(summaries: &[ToolSummary]) -> String {
             } else {
                 ""
             };
-            format!("* **{}** — {}{loaded}", summary.name, summary.description)
+            format!("- **{}** — {}{loaded}", summary.name, summary.description)
         })
         .collect();
     let mut content = format!(
@@ -1244,7 +1245,7 @@ fn format_tool_list(summaries: &[ToolSummary]) -> String {
             .iter()
             .map(|summary| {
                 let first_line = summary.description.trim().lines().next().unwrap_or("");
-                format!("* **{}** — {first_line}", summary.name)
+                format!("- **{}** — {first_line}", summary.name)
             })
             .collect();
         content.push_str(&format!(
@@ -1586,7 +1587,7 @@ impl CommandHandler for CmdModelPresets {
 
 /// Build canonical help text shared across channels.
 fn build_help_text() -> String {
-    let lines = vec![
+    let lines: Vec<&str> = vec![
         "🦀 rust-bot commands:",
         "/new — Start a new conversation",
         "/stop — Stop the current task",
@@ -1612,7 +1613,17 @@ fn build_help_text() -> String {
         "/example-prompts — List example prompts",
         "/subagents [spawn|acp|all] — List spawn tasks (id, status, task, session, spawn time) and ACP child agents",
     ];
-    lines.join("\n")
+    lines
+        .iter()
+        .map(|l| {
+            if l.starts_with('/') {
+                format!("- {}", l)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
 }
 
 pub fn register_builtin_commands(router: &mut CommandRouter) {
@@ -1712,11 +1723,11 @@ mod tests {
         assert_eq!(
             content,
             "Tools (2 available):\n\
-             * **mcp_cms_list_new** — List entries. _(loaded)_\n\
-             * **read_file** — Read a file.\n\
+             - **mcp_cms_list_new** — List entries. _(loaded)_\n\
+             - **read_file** — Read a file.\n\
              \n\
              Available on demand (1, loaded with tool_search):\n\
-             * **mcp_cms_get_new** — Get one entry."
+             - **mcp_cms_get_new** — Get one entry."
         );
     }
 
@@ -1729,8 +1740,17 @@ mod tests {
         )]);
         assert_eq!(
             content,
-            "Tools (1 available):\n* **read_file** — Read a file."
+            "Tools (1 available):\n- **read_file** — Read a file."
         );
+    }
+
+    #[test]
+    fn format_tool_list_contains_no_ansi_escape_codes() {
+        let content = format_tool_list(&[
+            summary("read_file", "Read a file.", ToolListExposure::Direct),
+            summary("mcp_cms_get_new", "Get one entry.", ToolListExposure::Deferred),
+        ]);
+        assert!(!content.contains('\x1b'), "ANSI escape in: {content:?}");
     }
 
     #[test]

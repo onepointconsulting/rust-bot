@@ -354,7 +354,8 @@ impl OpenAICompatProvider {
         use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 
         let mut header_map = HeaderMap::new();
-        if let Some(key) = api_key
+        // A blank key (a keyless local provider such as Ollama) sends no Authorization header.
+        if let Some(key) = api_key.filter(|key| !key.trim().is_empty())
             && let Ok(value) = HeaderValue::from_str(&format!("Bearer {key}"))
         {
             header_map.insert(AUTHORIZATION, value);

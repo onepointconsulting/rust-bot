@@ -10,7 +10,9 @@
 //! Which buttons a row offers, the row texts and the notices are plain functions so they
 //! are unit-testable on the host target without Leptos.
 
-use chat_ui::models::{ModelPresetChange, ModelPresetSummary, ToolConfigSummary};
+use chat_ui::models::{
+    ModelPresetChange, ModelPresetSummary, OLLAMA_CONTEXT_HINT, OLLAMA_PROVIDER, ToolConfigSummary,
+};
 use leptos::prelude::*;
 
 use super::add_item_panel::{AddItemButton, AddItemPanel};
@@ -237,6 +239,8 @@ fn ModelPresetRowView(
                         .then(|| view! { <p class="text-xs text-slate-400">{name.clone()}</p> })}
                     {row.missing_api_key
                         .then(|| view! { <p class="mt-1 text-xs font-medium text-amber-700">{MISSING_KEY_HINT}</p> })}
+                    {(row.provider == OLLAMA_PROVIDER)
+                        .then(|| view! { <p class="mt-1 text-xs text-slate-500">{OLLAMA_CONTEXT_HINT}</p> })}
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                     {actions_offered

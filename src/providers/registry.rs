@@ -194,6 +194,7 @@ pub fn providers() -> Vec<ProviderSpec> {
             env_key: "OLLAMA_API_KEY".to_string(),
             display_name: "Ollama".to_string(),
             backend: "openai_compat".to_string(),
+            is_local: true,
             default_api_base: Some(PROVIDER_OLLAMA_API_BASE.to_string()),
             detect_by_base_keyword: PROVIDER_OLLAMA.to_string(),
             ..ProviderSpec::default()

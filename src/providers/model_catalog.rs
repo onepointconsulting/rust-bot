@@ -489,7 +489,14 @@ mod tests {
 
     #[test]
     fn listing_protocol_follows_the_registry_backend() {
-        for name in ["openai", "openrouter", "together", "gemini", "custom"] {
+        for name in [
+            "openai",
+            "openrouter",
+            "together",
+            "gemini",
+            "ollama",
+            "custom",
+        ] {
             assert_eq!(
                 listing_protocol_for(&spec(name)),
                 ModelListingProtocol::OpenAiCompatible,

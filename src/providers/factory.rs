@@ -114,7 +114,7 @@ pub fn try_auto_provider_selection(config: &Config) -> Result<AutoProviderSelect
         ));
     }
     Err(
-        "Could not resolve auto provider, please set a provider (custom, openai, openrouter, anthropic, together) in the config"
+        "Could not resolve auto provider, please set a provider (custom, openai, openrouter, anthropic, together, mistral, ollama) in the config"
             .to_string(),
     )
 }

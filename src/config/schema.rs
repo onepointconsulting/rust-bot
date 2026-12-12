@@ -421,13 +421,14 @@ pub const REASONING_EFFORT_NONE: &str = "none";
 /// Providers a model preset may name on the WebUI's Models page: exactly the names
 /// `providers::factory::create_provider_for` can build (`"auto"` picks the first provider
 /// that has an API key). Kept in sync with the factory by a unit test.
-pub const MODEL_PRESET_PROVIDER_CHOICES: [&str; 7] = [
+pub const MODEL_PRESET_PROVIDER_CHOICES: [&str; 8] = [
     "auto",
     "openai",
     "anthropic",
     "openrouter",
     "together",
     "mistral",
+    "ollama",
     "custom",
 ];
 
@@ -461,7 +462,9 @@ pub struct ModelPresetConfig {
 
     /// Provider that serves the model. `auto` picks the first provider with an API key
     /// (openai, openrouter, custom, anthropic, together). API keys are set per provider
-    /// in the configuration file. Default: `auto`.
+    /// in the configuration file. `ollama` needs no key, but Ollama defaults to a
+    /// 4096-token context: set `OLLAMA_CONTEXT_LENGTH` (or a Modelfile `num_ctx`) and
+    /// match Context window tokens to it. Default: `auto`.
     #[serde(alias = "provider", default = "default_model_preset_provider")]
     #[garde(skip)]
     #[schemars(extend("x-choices" = MODEL_PRESET_PROVIDER_CHOICES))]
@@ -738,7 +741,6 @@ impl ProvidersConfig {
     ///
     /// This is the Rust equivalent of Python's `getattr(self.providers, spec.name, None)`.
     pub fn get_by_name(&self, name: &str) -> Option<&ProviderConfig> {
-        println!("name: {}", name);
         match name {
             "custom" => Some(&self.custom),
             "azure_openai" => Some(&self.azure_openai),
@@ -4505,6 +4507,25 @@ mod tests {
                 crate::providers::factory::create_provider_for(&config, "some-model", provider);
             assert!(built.is_ok(), "{provider}: {:?}", built.err());
         }
+    }
+
+    #[test]
+    fn ollama_is_a_model_preset_provider_choice() {
+        assert!(MODEL_PRESET_PROVIDER_CHOICES.contains(&"ollama"));
+    }
+
+    #[test]
+    fn a_configured_ollama_routes_by_keyword_and_default_base_without_a_key() {
+        let mut config = Config::default();
+        config.providers.ollama.api_base = Some("http://localhost:11434/v1".to_string());
+        let spec = crate::providers::registry::find_by_name("ollama").unwrap();
+        assert!(spec.is_local);
+        assert_eq!(
+            spec.default_api_base.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+        let (_, name) = config.match_provider(Some("ollama/qwen3.8:27b"));
+        assert_eq!(name.as_deref(), Some("ollama"));
     }
 
     #[test]
