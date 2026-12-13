@@ -35,6 +35,8 @@ const DEFAULT_MAX_HISTORY: usize = 1000;
 const RAW_MARKER: &str = "[RAW]";
 const MEMORY_FILE: &str = "MEMORY.md";
 const HISTORY_FILE: &str = "history.jsonl";
+/// JSON field of a `history.jsonl` record holding the key of the session it was archived from.
+const HISTORY_SESSION_FIELD: &str = "session";
 const CURSOR_FILE: &str = ".cursor";
 const DREAM_CURSOR_FILE: &str = ".dream_cursor";
 const LEGACY_HISTORY_BACKUP: &str = "HISTORY.md.bak";
@@ -59,6 +61,9 @@ pub struct MemoryStore {
     pub user_file: PathBuf,
     cursor_file: PathBuf,
     dream_cursor_file: PathBuf,
+    /// Serialises every read-modify-write of `history.jsonl` (append, purge, compact) so a
+    /// rewrite can never drop a record appended concurrently by the consolidator.
+    history_lock: Mutex<()>,
     pub git: GitStore,
 }
 
@@ -96,6 +101,7 @@ impl MemoryStore {
             user_file,
             cursor_file,
             dream_cursor_file,
+            history_lock: Mutex::new(()),
             git,
         };
         store.maybe_migrate_legacy_history();
@@ -328,14 +334,23 @@ impl MemoryStore {
         format!("## Long-term memory:\n{}", long_term)
     }
 
-    pub fn append_history(&self, entry: &str) -> u64 {
+    /// Append one record to `history.jsonl` and return its cursor (`0` on failure).
+    ///
+    /// When `session_key` is `Some`, the record carries `"session": <key>` so the entry can later
+    /// be removed with [`Self::purge_session_history`]. `None` writes the record without the
+    /// field (legacy migration, or content that belongs to no session).
+    pub fn append_history(&self, entry: &str, session_key: Option<&str>) -> u64 {
+        let _history_guard = self.history_lock.lock().unwrap_or_else(|e| e.into_inner());
         let cursor = self.next_cursor();
         let ts = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let mut content = strip_think(entry.trim_end());
         if content.is_empty() {
             content = entry.trim_end().to_string();
         }
-        let record = serde_json::json!({"cursor": cursor, "timestamp": ts, "content": content});
+        let mut record = serde_json::json!({"cursor": cursor, "timestamp": ts, "content": content});
+        if let Some(key) = session_key {
+            record[HISTORY_SESSION_FIELD] = serde_json::Value::String(key.to_string());
+        }
         let line = match serde_json::to_string(&record).map(|s| format!("{s}\n")) {
             Ok(line) => line,
             Err(e) => {
@@ -415,6 +430,7 @@ impl MemoryStore {
         if self.max_history_entries == 0 {
             return;
         }
+        let _history_guard = self.history_lock.lock().unwrap_or_else(|e| e.into_inner());
         let entries = self.read_entries();
         if entries.len() <= self.max_history_entries {
             return;
@@ -423,6 +439,33 @@ impl MemoryStore {
         if let Err(e) = self.write_entries(kept.to_vec()) {
             log::error!("Failed to write history file: {}", e);
         }
+    }
+
+    /// Remove every `history.jsonl` record archived from `session_key`; returns how many went.
+    ///
+    /// Only records tagged with `"session"` (see [`Self::append_history`]) can be attributed:
+    /// entries written before tagging existed carry no session and are always kept. Cursors are
+    /// not renumbered and the cursor files are untouched, so later cursors stay monotonic and the
+    /// Dream cursor remains valid. Nothing is rewritten when no record matches. This does not
+    /// undo anything Dream already distilled into `MEMORY.md`, `USER.md` or skills.
+    pub fn purge_session_history(&self, session_key: &str) -> io::Result<usize> {
+        let _history_guard = self.history_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.history_file.exists() {
+            return Ok(0);
+        }
+        let entries = self.read_entries();
+        let total = entries.len();
+        let kept: Vec<serde_json::Value> = entries
+            .into_iter()
+            .filter(|entry| {
+                entry.get(HISTORY_SESSION_FIELD).and_then(|v| v.as_str()) != Some(session_key)
+            })
+            .collect();
+        let removed = total - kept.len();
+        if removed > 0 {
+            self.write_entries(kept)?;
+        }
+        Ok(removed)
     }
 
     /// Read all entries from self.history_file as JSONL lines line by line skipping blank lines.
@@ -579,10 +622,12 @@ impl MemoryStore {
     }
 
     /// Fallback: dump raw messages to history.jsonl without LLM summarization.
-    pub fn raw_archive(&self, messages: &[serde_json::Value]) {
+    ///
+    /// `session_key` tags the record with its originating session (see [`Self::append_history`]).
+    pub fn raw_archive(&self, messages: &[serde_json::Value], session_key: Option<&str>) {
         let mut entry = format!("{} {} messages\n", RAW_MARKER, messages.len());
         entry.push_str(&Self::format_messages(messages));
-        let cursor = self.append_history(&entry);
+        let cursor = self.append_history(&entry, session_key);
         if cursor == 0 {
             log::error!(
                 "Memory consolidation degraded: raw-archive failed to persist {} messages (see prior I/O logs)",
@@ -806,6 +851,9 @@ impl Consolidator {
 
     /// Summarize *messages* via LLM and append the result to `history.jsonl`.
     ///
+    /// The record is tagged with `session_key` so it can be purged when that session is deleted
+    /// (see [`MemoryStore::purge_session_history`]).
+    ///
     /// Mirrors nanobot's `Consolidator.archive`: returns the summary text
     /// that was actually persisted on success, or `None` when the provider
     /// call itself failed (`finish_reason == "error"`) — in which case
@@ -867,7 +915,7 @@ impl Consolidator {
 
         if response.finish_reason == "error" {
             log::warn!("Consolidation provider returned an error, raw-dumping to history");
-            self.store.raw_archive(messages);
+            self.store.raw_archive(messages, Some(session_key));
             return None;
         }
 
@@ -885,12 +933,12 @@ impl Consolidator {
         });
         match summary_entry {
             Some(s) => {
-                self.store.append_history(s);
+                self.store.append_history(s, Some(session_key));
                 Some(s.to_string())
             }
             None => {
                 log::warn!("Consolidation LLM call failed, raw-dumping to history.");
-                self.store.raw_archive(messages);
+                self.store.raw_archive(messages, Some(session_key));
                 None
             }
         }
@@ -2269,6 +2317,11 @@ mod tests {
             row.get("content").and_then(|v| v.as_str()),
             Some("consolidated-summary-unique-xyz")
         );
+        assert_eq!(
+            row.get("session").and_then(|v| v.as_str()),
+            Some("test-session"),
+            "summary record must be tagged with its session"
+        );
     }
 
     #[tokio::test]
@@ -2298,6 +2351,11 @@ mod tests {
         assert!(
             content.contains("USER:"),
             "formatted user line should appear: {content:?}"
+        );
+        assert_eq!(
+            row.get("session").and_then(|v| v.as_str()),
+            Some("test-session"),
+            "raw fallback record must be tagged with its session"
         );
     }
 
@@ -3554,7 +3612,7 @@ mod tests {
         early_reader.read_to_string(&mut old_content).unwrap();
         assert_eq!(old_content, "first version of the memory");
         store.set_last_dream_cursor(7);
-        store.append_history("an entry");
+        store.append_history("an entry", None);
 
         assert_eq!(
             fs::read_to_string(&store.memory_file).unwrap(),
@@ -3577,7 +3635,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let store = make_store(&tmp);
 
-        let c = store.append_history("hello world");
+        let c = store.append_history("hello world", None);
         assert_eq!(c, 1);
 
         let entries = read_jsonl_lines(&store.history_file);
@@ -3591,12 +3649,92 @@ mod tests {
     }
 
     #[test]
+    fn append_history_with_session_key_tags_record_and_without_omits_field() {
+        let tmp = TempDir::new().unwrap();
+        let store = make_store(&tmp);
+
+        store.append_history("tagged", Some("websocket:chat-a"));
+        store.append_history("untagged", None);
+
+        let entries = read_jsonl_lines(&store.history_file);
+        assert_eq!(entries[0]["session"], "websocket:chat-a");
+        assert!(entries[1].get("session").is_none());
+    }
+
+    #[test]
+    fn raw_archive_tags_record_with_session_key() {
+        let tmp = TempDir::new().unwrap();
+        let store = make_store(&tmp);
+        let messages = vec![json!({"role": "user", "content": "hi"})];
+
+        store.raw_archive(&messages, Some("websocket:chat-a"));
+
+        let entries = read_jsonl_lines(&store.history_file);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["session"], "websocket:chat-a");
+    }
+
+    #[test]
+    fn purge_session_history_removes_only_matching_records_and_keeps_cursors() {
+        let tmp = TempDir::new().unwrap();
+        let store = make_store(&tmp);
+        store.append_history("a1", Some("chat-a"));
+        store.append_history("b1", Some("chat-b"));
+        store.append_history("legacy", None);
+        store.append_history("a2", Some("chat-a"));
+
+        let removed = store.purge_session_history("chat-a").unwrap();
+
+        assert_eq!(removed, 2);
+        let entries = read_jsonl_lines(&store.history_file);
+        let contents: Vec<&str> = entries
+            .iter()
+            .map(|e| e["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(contents, vec!["b1", "legacy"]);
+        assert_eq!(entries[0]["cursor"], 2);
+        assert_eq!(entries[1]["cursor"], 3);
+    }
+
+    #[test]
+    fn purge_session_history_does_not_touch_file_when_nothing_matches() {
+        let tmp = TempDir::new().unwrap();
+        let store = make_store(&tmp);
+        store.append_history("b1", Some("chat-b"));
+        let before = fs::read_to_string(&store.history_file).unwrap();
+
+        assert_eq!(store.purge_session_history("chat-a").unwrap(), 0);
+
+        assert_eq!(fs::read_to_string(&store.history_file).unwrap(), before);
+    }
+
+    #[test]
+    fn purge_session_history_returns_zero_when_history_file_missing() {
+        let tmp = TempDir::new().unwrap();
+        let store = make_store(&tmp);
+        let _ = fs::remove_file(&store.history_file);
+
+        assert_eq!(store.purge_session_history("chat-a").unwrap(), 0);
+    }
+
+    #[test]
+    fn append_history_after_purge_keeps_cursor_strictly_increasing() {
+        let tmp = TempDir::new().unwrap();
+        let store = make_store(&tmp);
+        store.append_history("a1", Some("chat-a"));
+        store.append_history("a2", Some("chat-a"));
+        store.purge_session_history("chat-a").unwrap();
+
+        assert_eq!(store.append_history("after", Some("chat-b")), 3);
+    }
+
+    #[test]
     fn append_history_twice_increments_cursor_and_appends_newline_records() {
         let tmp = TempDir::new().unwrap();
         let store = make_store(&tmp);
 
-        assert_eq!(store.append_history("first"), 1);
-        assert_eq!(store.append_history("second"), 2);
+        assert_eq!(store.append_history("first", None), 1);
+        assert_eq!(store.append_history("second", None), 2);
 
         let entries = read_jsonl_lines(&store.history_file);
         assert_eq!(entries.len(), 2);
@@ -3624,7 +3762,7 @@ mod tests {
         .unwrap();
         assert!(!cursor_path(&store).exists());
 
-        assert_eq!(store.append_history("after seed"), 11);
+        assert_eq!(store.append_history("after seed", None), 11);
 
         let entries = read_jsonl_lines(&store.history_file);
         assert_eq!(entries.len(), 2);
@@ -3843,7 +3981,7 @@ mod tests {
             let workspace = TempDir::new().unwrap();
             let store = Arc::new(make_store(&workspace));
             assert!(store.git.init());
-            store.append_history("deploy failed until the cache was cleared");
+            store.append_history("deploy failed until the cache was cleared", None);
             Self {
                 workspace,
                 builtin: TempDir::new().unwrap(),

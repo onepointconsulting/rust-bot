@@ -1356,6 +1356,10 @@ async fn run_gateway(args: GatewayArgs) -> Result<(), CliError> {
             .shared()
             .gateway_services
             .set_work_canceller(SessionWorkCanceller::new(Arc::clone(&agent_loop)));
+        ws_channel
+            .shared()
+            .gateway_services
+            .set_history_store(agent_loop.memory_store());
         if let Some(broker) = &tool_approvals {
             ws_channel
                 .shared()

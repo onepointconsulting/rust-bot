@@ -21,9 +21,8 @@
 use std::collections::HashMap;
 
 use chat_ui::models::{
-    OLLAMA_CONTEXT_HINT, OLLAMA_PROVIDER,
     BackendChoice, DedicatedProviderChoice, ProviderChange, ProviderSummary, ToolConfigSummary,
-    ToolFieldSummary,
+    ToolFieldSummary, OLLAMA_CONTEXT_HINT, OLLAMA_PROVIDER,
 };
 use leptos::prelude::*;
 use serde_json::Value;

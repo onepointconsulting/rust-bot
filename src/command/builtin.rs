@@ -1748,7 +1748,11 @@ mod tests {
     fn format_tool_list_contains_no_ansi_escape_codes() {
         let content = format_tool_list(&[
             summary("read_file", "Read a file.", ToolListExposure::Direct),
-            summary("mcp_cms_get_new", "Get one entry.", ToolListExposure::Deferred),
+            summary(
+                "mcp_cms_get_new",
+                "Get one entry.",
+                ToolListExposure::Deferred,
+            ),
         ]);
         assert!(!content.contains('\x1b'), "ANSI escape in: {content:?}");
     }

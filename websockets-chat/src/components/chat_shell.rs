@@ -10,8 +10,8 @@ use leptos::prelude::*;
 
 use crate::components::{
     AskQuestionCard, ConfigSavedNotice, McpChangeRequest, McpPresetsPage, MessageList,
-    SettingsActions, SettingsDialog, SettingsPanel, StartupWarningsBanner, SubagentsPage,
-    QueuedMessages, ToolApprovalCard, ToolGrantsBanner,
+    QueuedMessages, SettingsActions, SettingsDialog, SettingsPanel, StartupWarningsBanner,
+    SubagentsPage, ToolApprovalCard, ToolGrantsBanner,
 };
 use crate::protocol::{StartupWarning, ToolApprovalGrant};
 use crate::shortcuts::{is_sidebar_toggle_shortcut, sidebar_shortcut_label};

@@ -2771,6 +2771,19 @@ async fn handle_envelope_delete_chat<'a>(envelope_dispatch_context: EnvelopeDisp
     if let Some(canceller) = shared.gateway_services.work_canceller() {
         canceller.abort(CHANNEL_NAME, cid).await;
     }
+    // Drop the chat's consolidated summaries from `memory/history.jsonl`. Runs after the abort so
+    // an in-flight consolidation cannot append behind the purge. Blocking file I/O, so off-thread.
+    {
+        let gateway_services = shared.gateway_services.clone();
+        let session_key = get_session_id(cid);
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            gateway_services.purge_session_history(&session_key)
+        })
+        .await
+        {
+            log::error!("History purge task for chat {cid} failed: {e}");
+        }
+    }
     // A deleted chat keeps nothing pre-approved.
     if let Some(broker) = shared.gateway_services.tool_approvals()
         && broker.revoke_grants(cid)

@@ -11,7 +11,7 @@
 //! are unit-testable on the host target without Leptos.
 
 use chat_ui::models::{
-    ModelPresetChange, ModelPresetSummary, OLLAMA_CONTEXT_HINT, OLLAMA_PROVIDER, ToolConfigSummary,
+    ModelPresetChange, ModelPresetSummary, ToolConfigSummary, OLLAMA_CONTEXT_HINT, OLLAMA_PROVIDER,
 };
 use leptos::prelude::*;
 

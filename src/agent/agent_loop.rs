@@ -823,6 +823,12 @@ impl AgentLoop {
         self.runtime_resolver.current_default().provider
     }
 
+    /// The workspace memory store shared with the consolidator and Dream, so callers that
+    /// rewrite `history.jsonl` (e.g. purging a deleted session) share its write lock.
+    pub fn memory_store(&self) -> Arc<crate::agent::memory::MemoryStore> {
+        Arc::clone(&self.context.memory)
+    }
+
     /// The process-wide default context window (read-through onto the
     /// resolver's current default).
     pub fn context_window_tokens(&self) -> u64 {

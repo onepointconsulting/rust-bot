@@ -2,10 +2,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    agent::agent_loop::AgentLoop, agent::question_broker::QuestionBroker,
-    agent::tool_approval::ToolApprovalBroker, bus::events::InboundMessage,
-    channels::websocket::webui::transcript::WebUiTranscriptRecorder, config::paths::get_webui_dir,
-    security::WebUIIngressPolicy, session::websocket_turns::WebsocketTurnRegistry,
+    agent::agent_loop::AgentLoop, agent::memory::MemoryStore,
+    agent::question_broker::QuestionBroker, agent::tool_approval::ToolApprovalBroker,
+    bus::events::InboundMessage, channels::websocket::webui::transcript::WebUiTranscriptRecorder,
+    config::paths::get_webui_dir, security::WebUIIngressPolicy,
+    session::websocket_turns::WebsocketTurnRegistry,
 };
 
 /// Cancellable handle to a live [`AgentLoop`]'s in-flight work, wired into
@@ -68,6 +69,10 @@ pub struct GatewayServices {
     /// `None` unless the `question` tool is enabled and `run_gateway`
     /// injected its broker via [`Self::set_question_broker`].
     question_broker: Arc<Mutex<Option<Arc<QuestionBroker>>>>,
+    /// `None` until `run_gateway` injects the workspace memory store via
+    /// [`Self::set_history_store`]; `delete_chat` purges the deleted chat's
+    /// `history.jsonl` records through it.
+    history_store: Arc<Mutex<Option<Arc<MemoryStore>>>>,
 }
 
 impl GatewayServices {
@@ -82,7 +87,23 @@ impl GatewayServices {
             work_canceller: Arc::new(Mutex::new(None)),
             tool_approvals: Arc::new(Mutex::new(None)),
             question_broker: Arc::new(Mutex::new(None)),
+            history_store: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Inject the memory store whose `history.jsonl` `delete_chat` purges.
+    /// Same "before `router()`" requirement as [`Self::set_work_canceller`].
+    pub fn set_history_store(&self, store: Arc<MemoryStore>) {
+        *self.history_store.lock().unwrap_or_else(|e| e.into_inner()) = Some(store);
+    }
+
+    /// The injected memory store, if any. `None` in test fixtures that build
+    /// `GatewayServices` directly.
+    pub fn history_store(&self) -> Option<Arc<MemoryStore>> {
+        self.history_store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Inject the live [`AgentLoop`] this gateway's `delete_chat` handler
@@ -105,6 +126,24 @@ impl GatewayServices {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Remove the deleted session's records from `history.jsonl` through the injected store.
+    ///
+    /// Best-effort: an I/O failure is logged, never propagated (the session is already gone).
+    /// Returns the number of records removed; `0` when no store was injected. Blocking file I/O —
+    /// call from `spawn_blocking` in async contexts.
+    pub fn purge_session_history(&self, session_key: &str) -> usize {
+        let Some(store) = self.history_store() else {
+            return 0;
+        };
+        match store.purge_session_history(session_key) {
+            Ok(removed) => removed,
+            Err(e) => {
+                log::error!("Failed to purge history.jsonl for session {session_key}: {e}");
+                0
+            }
+        }
     }
 
     /// Inject the broker that `tool_approval_response` envelopes resolve
@@ -144,5 +183,39 @@ impl GatewayServices {
 impl Default for GatewayServices {
     fn default() -> Self {
         Self::new(get_webui_dir())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn services_with_store(tmp: &tempfile::TempDir) -> (GatewayServices, Arc<MemoryStore>) {
+        let services = GatewayServices::new(tmp.path().join("webui"));
+        let store = Arc::new(MemoryStore::new(tmp.path().join("workspace"), None));
+        services.set_history_store(Arc::clone(&store));
+        (services, store)
+    }
+
+    #[test]
+    fn purge_session_history_without_injected_store_is_a_noop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let services = GatewayServices::new(tmp.path().join("webui"));
+
+        assert_eq!(services.purge_session_history("websocket:chat-a"), 0);
+    }
+
+    #[test]
+    fn purge_session_history_removes_only_the_deleted_sessions_records() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (services, store) = services_with_store(&tmp);
+        store.append_history("summary a", Some("websocket:chat-a"));
+        store.append_history("summary b", Some("websocket:chat-b"));
+
+        assert_eq!(services.purge_session_history("websocket:chat-a"), 1);
+
+        let remaining = store.read_unprocessed_history(0);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["content"], "summary b");
     }
 }
