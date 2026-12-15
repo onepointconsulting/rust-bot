@@ -374,6 +374,12 @@ fn default_agent_max_tool_iterations() -> u32 {
 fn default_agent_max_tool_result_chars() -> u32 {
     16_000
 }
+fn default_agent_reasoning_replay_keep_recent() -> u32 {
+    crate::agent::reasoning_replay::DEFAULT_REASONING_KEEP_RECENT as u32
+}
+fn default_agent_current_turn_compaction() -> crate::agent::turn_compaction::CurrentTurnCompaction {
+    crate::agent::turn_compaction::CurrentTurnCompaction::Off
+}
 fn default_agent_provider_retry_mode() -> ProviderRetryMode {
     ProviderRetryMode::Standard
 }
@@ -561,6 +567,28 @@ pub struct AgentsConfig {
     #[garde(range(min = 1))]
     pub max_tool_result_chars: u32,
 
+    /// How many of the latest assistant messages keep their reasoning in the history
+    /// sent to the model. Older reasoning is dropped to save context; set a very large
+    /// number (for example 1000000) to turn the dropping off. Models that need their
+    /// reasoning replayed (DeepSeek, Kimi, MiniMax, GLM) are never stripped.
+    #[serde(
+        alias = "reasoning_replay_keep_recent",
+        default = "default_agent_reasoning_replay_keep_recent"
+    )]
+    #[garde(skip)]
+    pub reasoning_replay_keep_recent: u32,
+
+    /// `off` (default) or `clear`. With `clear`, once the prompt passes about 60% of
+    /// its budget, old file contents written by `write_file` / `edit_file` and old large
+    /// tool results are replaced by short stubs in the history sent to the model, so a
+    /// very long single task does not outgrow the context window.
+    #[serde(
+        alias = "current_turn_compaction",
+        default = "default_agent_current_turn_compaction"
+    )]
+    #[garde(skip)]
+    pub current_turn_compaction: crate::agent::turn_compaction::CurrentTurnCompaction,
+
     #[serde(
         alias = "provider_retry_mode",
         default = "default_agent_provider_retry_mode"
@@ -650,6 +678,8 @@ impl Default for AgentsConfig {
             temperature: default_agent_temperature(),
             max_tool_iterations: default_agent_max_tool_iterations(),
             max_tool_result_chars: default_agent_max_tool_result_chars(),
+            reasoning_replay_keep_recent: default_agent_reasoning_replay_keep_recent(),
+            current_turn_compaction: default_agent_current_turn_compaction(),
             provider_retry_mode: default_agent_provider_retry_mode(),
             reasoning_effort: None,
             timezone: default_agent_timezone(),
@@ -3289,6 +3319,28 @@ mod tests {
         assert_eq!(cfg.mode, crate::agent::modes::AgentMode::Standard);
         let cfg: AgentsConfig = serde_json::from_str(r#"{"mode": "minimal"}"#).unwrap();
         assert_eq!(cfg.mode, crate::agent::modes::AgentMode::Minimal);
+    }
+
+    #[test]
+    fn test_agents_config_reasoning_replay_keep_recent_defaults_and_overrides() {
+        let cfg: AgentsConfig = serde_json::from_str(r#"{"model": "mistral"}"#).unwrap();
+        assert_eq!(
+            cfg.reasoning_replay_keep_recent as usize,
+            crate::agent::reasoning_replay::DEFAULT_REASONING_KEEP_RECENT
+        );
+        let cfg: AgentsConfig =
+            serde_json::from_str(r#"{"reasoningReplayKeepRecent": 12}"#).unwrap();
+        assert_eq!(cfg.reasoning_replay_keep_recent, 12);
+    }
+
+    #[test]
+    fn test_agents_config_current_turn_compaction_defaults_off_and_parses_clear() {
+        use crate::agent::turn_compaction::CurrentTurnCompaction;
+        let cfg: AgentsConfig = serde_json::from_str(r#"{"model": "mistral"}"#).unwrap();
+        assert_eq!(cfg.current_turn_compaction, CurrentTurnCompaction::Off);
+        let cfg: AgentsConfig =
+            serde_json::from_str(r#"{"currentTurnCompaction": "clear"}"#).unwrap();
+        assert_eq!(cfg.current_turn_compaction, CurrentTurnCompaction::Clear);
     }
 
     #[test]

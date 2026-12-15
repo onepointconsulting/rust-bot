@@ -500,6 +500,8 @@ pub struct AgentLoop {
     max_iterations: u32,
     context_block_limit: Option<u32>,
     max_tool_result_chars: u32,
+    reasoning_replay_keep_recent: u32,
+    current_turn_compaction: crate::agent::turn_compaction::CurrentTurnCompaction,
     provider_retry_mode: String,
     pub web_config: WebToolsConfig,
     exec_config: ExecToolConfig,
@@ -614,6 +616,8 @@ impl AgentLoop {
 
         let context_window_tokens = agents_cfg.context_window_tokens;
         let max_tool_result_chars = agents_cfg.max_tool_result_chars;
+        let reasoning_replay_keep_recent = agents_cfg.reasoning_replay_keep_recent;
+        let current_turn_compaction = agents_cfg.current_turn_compaction;
         let max_iterations = agents_cfg.max_tool_iterations;
         let context_block_limit = agents_cfg.context_block_limit;
         let provider_retry_mode = agents_cfg.provider_retry_mode;
@@ -755,6 +759,8 @@ impl AgentLoop {
             max_iterations,
             context_block_limit,
             max_tool_result_chars,
+            reasoning_replay_keep_recent,
+            current_turn_compaction,
             provider_retry_mode: provider_retry_mode.to_string(),
             web_config: web_config.clone(),
             exec_config: exec_config.clone(),
@@ -1596,6 +1602,8 @@ impl AgentLoop {
                 reasoning_effort: runtime.reasoning_effort.clone(),
                 journal: turn_journal,
                 tool_timeout: tool_timeout_from_seconds(self.config.tools.execute_timeout_seconds),
+                reasoning_replay_keep_recent: self.reasoning_replay_keep_recent as usize,
+                current_turn_compaction: self.current_turn_compaction,
             }),
         )
         .await;

@@ -12,11 +12,19 @@ use crate::agent::circuit_breaker::{
 };
 use crate::agent::crash_points::crash_point;
 use crate::agent::hook::{AgentHook, AgentHookContext};
+use crate::agent::reasoning_replay::{
+    DEFAULT_REASONING_KEEP_RECENT, exceeds_strip_threshold, model_requires_reasoning_replay,
+    strip_stale_reasoning,
+};
 use crate::agent::tool_event::ToolStatus;
 use crate::agent::tool_pipeline::{
     ToolOutcome, complete_tool_call, normalize_tool_result, prepare_tool_call,
 };
 use crate::agent::tools::registry::ToolRegistry;
+use crate::agent::turn_compaction::{
+    CurrentTurnCompaction, KEEP_RECENT_TOOL_ROUNDS, exceeds_compaction_threshold,
+    shrink_old_tool_traffic,
+};
 use crate::agent::turn_journal::TurnJournal;
 use crate::bus::outbound_events::ProgressKind;
 use crate::providers::base::{
@@ -85,6 +93,14 @@ pub struct AgentRunSpec {
     /// Longest one tool call may run; `None` (the default) means no limit.
     /// Tools that report `exempt_from_execute_timeout` ignore it.
     pub tool_timeout: Option<Duration>,
+    /// How many of the latest assistant messages keep their `reasoning_content` in the
+    /// history sent to the model; older reasoning is dropped (see
+    /// [`crate::agent::reasoning_replay`]). A very large value disables the dropping.
+    pub reasoning_replay_keep_recent: usize,
+    /// Whether old bulky tool-call arguments and results inside the current turn are
+    /// replaced by stubs once the prompt grows large (see
+    /// [`crate::agent::turn_compaction`]).
+    pub current_turn_compaction: CurrentTurnCompaction,
 }
 
 impl Default for AgentRunSpec {
@@ -114,6 +130,8 @@ impl Default for AgentRunSpec {
             checkpoint_callback: None,
             journal: None,
             tool_timeout: None,
+            reasoning_replay_keep_recent: DEFAULT_REASONING_KEEP_RECENT,
+            current_turn_compaction: CurrentTurnCompaction::Off,
         }
     }
 }
@@ -353,6 +371,87 @@ impl AgentRunner {
         updated.unwrap_or_else(|| messages.to_vec())
     }
 
+    /// Token budget for the prompt sent to the model, or `None` when no limit applies.
+    ///
+    /// Prefers `context_block_limit` when set; otherwise it is
+    /// `context_window_tokens - max_output - SNIP_SAFETY_BUFFER`, where `max_output` is
+    /// `spec.max_tokens` (or 8192 as a fallback). A zero budget means "no limit".
+    fn prompt_token_budget(spec: &AgentRunSpec) -> Option<usize> {
+        let context_window_tokens = spec.context_window_tokens?;
+        let max_output = spec.max_tokens.unwrap_or(4096 * 2);
+        let budget = spec
+            .context_block_limit
+            .map(|n| n as usize)
+            .unwrap_or_else(|| {
+                (context_window_tokens as usize)
+                    .saturating_sub(max_output)
+                    .saturating_sub(SNIP_SAFETY_BUFFER)
+            });
+        (budget > 0).then_some(budget)
+    }
+
+    /// Drop stale `reasoning_content` from the history that is about to be sent.
+    ///
+    /// Reasoning from earlier turns always goes; reasoning inside the current turn
+    /// goes only once the prompt passes [`exceeds_strip_threshold`] of the token
+    /// budget, and the latest `spec.reasoning_replay_keep_recent` assistant messages
+    /// always keep theirs. Models whose API needs reasoning replayed
+    /// ([`model_requires_reasoning_replay`]) and messages covered by a signed thinking
+    /// block are left unchanged. See [`crate::agent::reasoning_replay`].
+    fn drop_stale_reasoning(&self, spec: &AgentRunSpec, messages: &[Value]) -> Vec<Value> {
+        if model_requires_reasoning_replay(&spec.model) {
+            return messages.to_vec();
+        }
+        let strip_current_turn = Self::prompt_token_budget(spec).is_some_and(|budget| {
+            exceeds_strip_threshold(Self::estimate_request_tokens(spec, messages), budget)
+        });
+        strip_stale_reasoning(
+            messages,
+            spec.reasoning_replay_keep_recent,
+            strip_current_turn,
+            Self::last_bound_thinking_index(messages),
+        )
+    }
+
+    /// Estimated prompt tokens of `messages` plus the tool definitions of `spec`.
+    fn estimate_request_tokens(spec: &AgentRunSpec, messages: &[Value]) -> usize {
+        let tool_defs = spec.tools.get_definitions();
+        let tools_slice: Option<&[Value]> = if tool_defs.is_empty() {
+            None
+        } else {
+            Some(&tool_defs)
+        };
+        estimate_prompt_tokens(messages, tools_slice)
+    }
+
+    /// Replace old bulky tool-call arguments and results with stubs once the prompt
+    /// passes [`exceeds_compaction_threshold`] of the token budget.
+    ///
+    /// Does nothing unless `spec.current_turn_compaction` is
+    /// [`CurrentTurnCompaction::Clear`]. The latest [`KEEP_RECENT_TOOL_ROUNDS`] rounds
+    /// and messages covered by a signed thinking block are left unchanged. See
+    /// [`crate::agent::turn_compaction`].
+    fn shrink_old_tool_traffic_if_large(
+        &self,
+        spec: &AgentRunSpec,
+        messages: &[Value],
+    ) -> Vec<Value> {
+        if spec.current_turn_compaction != CurrentTurnCompaction::Clear {
+            return messages.to_vec();
+        }
+        let large = Self::prompt_token_budget(spec).is_some_and(|budget| {
+            exceeds_compaction_threshold(Self::estimate_request_tokens(spec, messages), budget)
+        });
+        if !large {
+            return messages.to_vec();
+        }
+        shrink_old_tool_traffic(
+            messages,
+            KEEP_RECENT_TOOL_ROUNDS,
+            Self::last_bound_thinking_index(messages),
+        )
+    }
+
     /// Trim the oldest non-system messages so the prompt fits within the context-window budget.
     ///
     /// The algorithm works as follows:
@@ -378,23 +477,10 @@ impl AgentRunner {
     ///      apply the same legality check.
     ///   8. Return system messages followed by the trimmed history.
     fn snip_history(&self, spec: &AgentRunSpec, messages: Vec<Value>) -> Vec<Value> {
-        let Some(context_window_tokens) = spec.context_window_tokens else {
+        let Some(budget) = Self::prompt_token_budget(spec) else {
             return messages;
         };
         if messages.is_empty() {
-            return messages;
-        }
-
-        let max_output = spec.max_tokens.unwrap_or(4096 * 2);
-        let budget = spec
-            .context_block_limit
-            .map(|n| n as usize)
-            .unwrap_or_else(|| {
-                (context_window_tokens as usize)
-                    .saturating_sub(max_output)
-                    .saturating_sub(SNIP_SAFETY_BUFFER)
-            });
-        if budget == 0 {
             return messages;
         }
 
@@ -995,7 +1081,9 @@ impl AgentRunner {
             // ── Context governance ────────────────────────────────────────────
             let backfilled = Self::backfill_missing_tool_results(&messages);
             let compacted = Self::microcompact(&backfilled);
-            let budgeted = self.apply_tool_result_budget(&spec, &compacted);
+            let reasoning_trimmed = self.drop_stale_reasoning(&spec, &compacted);
+            let shrunk = self.shrink_old_tool_traffic_if_large(&spec, &reasoning_trimmed);
+            let budgeted = self.apply_tool_result_budget(&spec, &shrunk);
             let messages_for_model = self.snip_history(&spec, budgeted);
 
             if iteration == 0 {
@@ -2918,6 +3006,235 @@ mod tests {
             .await;
         assert_eq!(result.stop_reason, "error");
         assert_eq!(hook.streamed(), UNSUPPORTED_IMAGE_INPUT_MESSAGE);
+    }
+
+    // ── reasoning replay ──────────────────────────────────────────────────────
+
+    /// One user message, then `rounds` assistant/tool pairs whose reasoning is
+    /// `thought-<round>` and padded to roughly `padding_chars` characters.
+    fn long_reasoning_turn(rounds: usize, padding_chars: usize) -> Vec<Value> {
+        let mut messages = vec![serde_json::json!({"role": "user", "content": "task"})];
+        for round in 0..rounds {
+            let reasoning = format!("thought-{round} {}", "r".repeat(padding_chars));
+            messages.push(serde_json::json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{"id": "c", "type": "function",
+                                "function": {"name": "exec", "arguments": "{}"}}],
+                "reasoning_content": reasoning,
+            }));
+            messages.push(serde_json::json!({
+                "role": "tool", "tool_call_id": "c", "name": "exec", "content": "ok"
+            }));
+        }
+        messages
+    }
+
+    fn count_reasoning(messages: &[Value]) -> usize {
+        messages
+            .iter()
+            .filter(|message| message.get("reasoning_content").is_some())
+            .count()
+    }
+
+    #[test]
+    fn test_prompt_token_budget_reserves_output_and_safety_buffer() {
+        let spec = AgentRunSpec {
+            context_window_tokens: Some(10_000),
+            max_tokens: Some(2_000),
+            ..Default::default()
+        };
+        assert_eq!(
+            AgentRunner::prompt_token_budget(&spec),
+            Some(10_000 - 2_000 - SNIP_SAFETY_BUFFER)
+        );
+    }
+
+    #[test]
+    fn test_prompt_token_budget_prefers_context_block_limit() {
+        let spec = AgentRunSpec {
+            context_window_tokens: Some(10_000),
+            context_block_limit: Some(3_000),
+            ..Default::default()
+        };
+        assert_eq!(AgentRunner::prompt_token_budget(&spec), Some(3_000));
+    }
+
+    #[test]
+    fn test_prompt_token_budget_is_none_without_a_window_or_with_a_zero_budget() {
+        assert_eq!(
+            AgentRunner::prompt_token_budget(&AgentRunSpec::default()),
+            None
+        );
+        let spec = AgentRunSpec {
+            context_window_tokens: Some(100),
+            max_tokens: Some(2_000),
+            ..Default::default()
+        };
+        assert_eq!(AgentRunner::prompt_token_budget(&spec), None);
+    }
+
+    #[test]
+    fn test_drop_stale_reasoning_keeps_a_short_turn_intact() {
+        // 8 small thoughts stay far below half of the budget: nothing is dropped.
+        let messages = long_reasoning_turn(8, 10);
+        let spec = AgentRunSpec {
+            model: "qwen3.8-27b".into(),
+            context_window_tokens: Some(100_000),
+            ..Default::default()
+        };
+        let result = make_runner().drop_stale_reasoning(&spec, &messages);
+        assert_eq!(result, messages);
+    }
+
+    #[test]
+    fn test_drop_stale_reasoning_trims_a_large_turn_but_keeps_the_latest() {
+        // Each thought is ~4k characters (~1k tokens); 30 of them pass half of the
+        // 4k-token budget, so everything but the latest 4 thoughts goes.
+        let messages = long_reasoning_turn(30, 4_000);
+        let spec = AgentRunSpec {
+            model: "qwen3.8-27b".into(),
+            context_window_tokens: Some(6_000),
+            max_tokens: Some(1_000),
+            ..Default::default()
+        };
+        let result = make_runner().drop_stale_reasoning(&spec, &messages);
+        assert_eq!(count_reasoning(&result), DEFAULT_REASONING_KEEP_RECENT);
+        assert!(result.iter().any(|m| {
+            m["reasoning_content"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("thought-29"))
+        }));
+        assert_eq!(result.len(), messages.len());
+    }
+
+    #[test]
+    fn test_drop_stale_reasoning_respects_the_configured_keep_recent() {
+        let messages = long_reasoning_turn(30, 4_000);
+        let spec = AgentRunSpec {
+            model: "qwen3.8-27b".into(),
+            context_window_tokens: Some(6_000),
+            max_tokens: Some(1_000),
+            reasoning_replay_keep_recent: 1,
+            ..Default::default()
+        };
+        let result = make_runner().drop_stale_reasoning(&spec, &messages);
+        assert_eq!(count_reasoning(&result), 1);
+    }
+
+    #[test]
+    fn test_drop_stale_reasoning_can_be_disabled_with_a_huge_keep_recent() {
+        let messages = long_reasoning_turn(30, 4_000);
+        let spec = AgentRunSpec {
+            model: "qwen3.8-27b".into(),
+            context_window_tokens: Some(6_000),
+            max_tokens: Some(1_000),
+            reasoning_replay_keep_recent: usize::MAX,
+            ..Default::default()
+        };
+        let result = make_runner().drop_stale_reasoning(&spec, &messages);
+        assert_eq!(result, messages);
+    }
+
+    #[test]
+    fn test_drop_stale_reasoning_never_touches_models_that_need_replay() {
+        let messages = long_reasoning_turn(30, 4_000);
+        for model in ["deepseek-r1", "moonshotai/kimi-k2-thinking", "MiniMax-M2"] {
+            let spec = AgentRunSpec {
+                model: model.into(),
+                context_window_tokens: Some(6_000),
+                max_tokens: Some(1_000),
+                ..Default::default()
+            };
+            let result = make_runner().drop_stale_reasoning(&spec, &messages);
+            assert_eq!(result, messages, "{model}");
+        }
+    }
+
+    #[test]
+    fn test_drop_stale_reasoning_always_drops_earlier_turns() {
+        // A small earlier turn is dropped even though the prompt is far from the budget.
+        let mut messages = long_reasoning_turn(8, 10);
+        messages.extend(long_reasoning_turn(2, 10));
+        let spec = AgentRunSpec {
+            model: "qwen3.8-27b".into(),
+            context_window_tokens: Some(100_000),
+            ..Default::default()
+        };
+        let result = make_runner().drop_stale_reasoning(&spec, &messages);
+        // The current turn's 2 thoughts and the 2 latest earlier ones (protected as
+        // the latest 4 assistant messages overall) survive; the other 6 go.
+        assert_eq!(count_reasoning(&result), DEFAULT_REASONING_KEEP_RECENT);
+    }
+
+    // ── current-turn compaction ───────────────────────────────────────────────
+
+    /// One user message, then `rounds` `write_file` rounds each writing `content_chars`
+    /// characters, every call followed by a small result.
+    fn bulky_write_turn(rounds: usize, content_chars: usize) -> Vec<Value> {
+        let mut messages = vec![serde_json::json!({"role": "user", "content": "task"})];
+        for round in 0..rounds {
+            let arguments = serde_json::json!({
+                "path": format!("/app/f{round}.c"),
+                "content": "x".repeat(content_chars),
+            })
+            .to_string();
+            messages.push(serde_json::json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{"id": "c", "type": "function",
+                                "function": {"name": "write_file", "arguments": arguments}}],
+            }));
+            messages.push(serde_json::json!({
+                "role": "tool", "tool_call_id": "c", "name": "write_file", "content": "ok"
+            }));
+        }
+        messages
+    }
+
+    fn compaction_spec(mode: CurrentTurnCompaction) -> AgentRunSpec {
+        AgentRunSpec {
+            model: "qwen3.8-27b".into(),
+            context_window_tokens: Some(6_000),
+            max_tokens: Some(1_000),
+            current_turn_compaction: mode,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_shrink_old_tool_traffic_is_off_by_default() {
+        let messages = bulky_write_turn(20, 4_000);
+        let spec = compaction_spec(CurrentTurnCompaction::Off);
+        let result = make_runner().shrink_old_tool_traffic_if_large(&spec, &messages);
+        assert_eq!(result, messages);
+    }
+
+    #[test]
+    fn test_shrink_old_tool_traffic_waits_until_the_prompt_is_large() {
+        // Two small writes are far below 60% of the budget even though the flag is on.
+        let messages = bulky_write_turn(8, 20);
+        let spec = compaction_spec(CurrentTurnCompaction::Clear);
+        let result = make_runner().shrink_old_tool_traffic_if_large(&spec, &messages);
+        assert_eq!(result, messages);
+    }
+
+    #[test]
+    fn test_shrink_old_tool_traffic_stubs_old_writes_once_large() {
+        let messages = bulky_write_turn(20, 4_000);
+        let spec = compaction_spec(CurrentTurnCompaction::Clear);
+        let result = make_runner().shrink_old_tool_traffic_if_large(&spec, &messages);
+        assert_eq!(result.len(), messages.len());
+        let first = result[1]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
+        assert!(first.contains("[content omitted: 4.0k chars; applied to /app/f0.c]"));
+        // The latest rounds stay whole.
+        let last = result[result.len() - 2]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
+        assert!(last.contains(&"x".repeat(4_000)));
+        assert!(estimate_prompt_tokens(&result, None) < estimate_prompt_tokens(&messages, None));
     }
 
     // ── tool authorization ────────────────────────────────────────────────────

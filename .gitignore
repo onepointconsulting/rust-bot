@@ -47,3 +47,9 @@ clippy_*.txt
 build_test*.txt
 check_out*.txt
 test_out.txt
+
+# Terminal-Bench harness output and Python bytecode
+bench/jobs/
+__pycache__/
+*.pyc
+!bench/*.py
