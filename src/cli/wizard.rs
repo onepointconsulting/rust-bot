@@ -24,10 +24,10 @@ use crate::config::schema::ProvidersConfig;
 use crate::providers::anthropic_provider::AnthropicProvider;
 use crate::providers::openai_compat_provider::OpenAICompatProvider;
 use crate::providers::registry::{
-    MISTRAL_API_BASE, PROVIDER_ANTHROPIC, PROVIDER_EDENAI, PROVIDER_MISTRAL, PROVIDER_NANOGPT,
-    PROVIDER_OLLAMA, PROVIDER_OLLAMA_API_BASE, PROVIDER_OPENAI, PROVIDER_OPENROUTER,
-    PROVIDER_REQUESTY, PROVIDER_TOGETHER, PROVIDER_XIAOMI_SUBSCRIPTION, PROVIDER_ZAI_SUBSCRIPTION,
-    TOGETHER_API_BASE,
+    MISTRAL_API_BASE, PROVIDER_ANTHROPIC, PROVIDER_CUSTOM, PROVIDER_EDENAI, PROVIDER_MISTRAL,
+    PROVIDER_NANOGPT, PROVIDER_OLLAMA, PROVIDER_OLLAMA_API_BASE, PROVIDER_OPENAI,
+    PROVIDER_OPENROUTER, PROVIDER_REQUESTY, PROVIDER_TOGETHER, PROVIDER_XIAOMI_SUBSCRIPTION,
+    PROVIDER_ZAI_SUBSCRIPTION, TOGETHER_API_BASE,
 };
 use crate::security::{DEFAULT_EXPIRES_IN_MONTHS, UserRole, generate_jwt_token};
 use crate::{
@@ -211,6 +211,7 @@ pub fn choose_providers(config: &mut Config, advanced: bool) -> Result<Config, C
         PROVIDER_OPENAI,
         PROVIDER_MISTRAL,
         PROVIDER_OLLAMA,
+        PROVIDER_CUSTOM,
     ];
     let answer = Select::new(
         "Select a provider to configure API key and endpoint",
@@ -223,6 +224,9 @@ pub fn choose_providers(config: &mut Config, advanced: bool) -> Result<Config, C
             configure_api_base(config, provider)?;
             if advanced {
                 configure_extra_headers(config, provider)?;
+                configure_provider_back_end(config, provider)?;
+            }
+            if provider == PROVIDER_CUSTOM {
                 configure_provider_back_end(config, provider)?;
             }
             if let Some(slot) = provider_config_slot(provider) {
@@ -247,7 +251,8 @@ fn provider_config_slot(provider_name: &str) -> Option<&'static str> {
         | PROVIDER_REQUESTY
         | PROVIDER_NANOGPT
         | PROVIDER_ZAI_SUBSCRIPTION
-        | PROVIDER_XIAOMI_SUBSCRIPTION => Some("custom"),
+        | PROVIDER_XIAOMI_SUBSCRIPTION
+        | PROVIDER_CUSTOM => Some("custom"),
         _ => None,
     }
 }
@@ -264,7 +269,7 @@ fn provider_config_mut<'a>(
         PROVIDER_OPENAI => Some(&mut config.providers.openai),
         PROVIDER_MISTRAL => Some(&mut config.providers.mistral),
         PROVIDER_OLLAMA => Some(&mut config.providers.ollama),
-        "custom" => Some(&mut config.providers.custom),
+        PROVIDER_CUSTOM => Some(&mut config.providers.custom),
         _ => None,
     }
 }

@@ -617,7 +617,7 @@ impl Default for WebSocketConfig {
             jwt: JwtConfig::default(),
             require_auth: default_require_auth(),
             allow_from: vec![],
-            streaming: false,
+            streaming: true,
             max_message_bytes: 1024 * 1024 * 32,
             ping_interval_s: 30,
             ping_timeout_s: 30,

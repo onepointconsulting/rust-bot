@@ -1,3 +1,4 @@
+pub const PROVIDER_CUSTOM: &str = "custom";
 /// Registry name of the Together AI provider.
 pub const PROVIDER_TOGETHER: &str = "together";
 pub const PROVIDER_OPENROUTER: &str = "openrouter";
@@ -113,8 +114,8 @@ pub fn find_by_name(name: &str) -> Option<ProviderSpec> {
 pub fn providers() -> Vec<ProviderSpec> {
     vec![
         ProviderSpec {
-            name: "custom".to_string(),
-            display_name: "Custom".to_string(),
+            name: PROVIDER_CUSTOM.to_string(),
+            display_name: PROVIDER_CUSTOM.to_string(),
             backend: "openai_compat".to_string(),
             is_direct: true,
             ..ProviderSpec::default()
