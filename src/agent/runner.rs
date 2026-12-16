@@ -31,6 +31,7 @@ use crate::providers::base::{
     BoxedProgressCallback, BoxedStreamCallback, LLMProviderDyn, LLMResponse, LLMUsage,
     ToolCallRequest, is_unsupported_image_input_error,
 };
+use crate::providers::generation_guard::REPETITION_FINISH_REASON;
 use crate::session::journal::{JournalRecord, StepKind};
 use crate::session::keys::HIDDEN_HISTORY_KEY;
 use crate::utils::helpers::{
@@ -39,7 +40,8 @@ use crate::utils::helpers::{
 };
 
 use crate::utils::runtime::{
-    EMPTY_FINAL_RESPONSE_MESSAGE, build_finalization_retry_message, build_length_recovery_message,
+    EMPTY_FINAL_RESPONSE_MESSAGE, REPETITION_STOPPED_MESSAGE, build_finalization_retry_message,
+    build_length_recovery_message, build_repetition_recovery_message,
     build_truncated_tool_call_recovery_message, coerce_tool_execute_result, is_blank_text,
 };
 
@@ -47,6 +49,8 @@ const DEFAULT_ERROR_MESSAGE: &str = "Sorry, I encountered an error calling the A
 const UNSUPPORTED_IMAGE_INPUT_MESSAGE: &str = "The selected model does not support image input. Switch to a vision-capable model, or send the message without an image.";
 const MAX_EMPTY_RETRIES: usize = 2;
 const MAX_LENGTH_RECOVERIES: usize = 3;
+/// Consecutive looping replies that are retried with a corrective prompt before giving up.
+const MAX_REPETITION_RECOVERIES: usize = 2;
 const SNIP_SAFETY_BUFFER: usize = 1024;
 const MICROCOMPACT_KEEP_RECENT: usize = 10;
 const MICROCOMPACT_MIN_CHARS: usize = 500;
@@ -1073,6 +1077,7 @@ impl AgentRunner {
 
         let mut empty_retries = 0usize;
         let mut length_recoveries = 0usize;
+        let mut repetition_recoveries = 0usize;
         // Tracks whether the loop ran to completion without breaking — Rust's
         // equivalent of Python's `for … else` idiom.
         let mut exhausted = true;
@@ -1135,6 +1140,30 @@ impl AgentRunner {
             Self::accumulate_usage(&mut usage, &response.usage);
             ctx.usage = response.usage;
             ctx.response = Some(response.clone());
+
+            // ── Looping generation ────────────────────────────────────────────
+            // The provider already dropped the stream and discarded the partial output.
+            if response.finish_reason == REPETITION_FINISH_REASON {
+                hook.on_stream_end(&mut ctx, true).await;
+                if repetition_recoveries < MAX_REPETITION_RECOVERIES {
+                    log::warn!(
+                        "Looping generation interrupted; retrying with a corrective prompt ({}/{})",
+                        repetition_recoveries + 1,
+                        MAX_REPETITION_RECOVERIES
+                    );
+                    messages.push(build_repetition_recovery_message());
+                    repetition_recoveries += 1;
+                    hook.after_iteration(&mut ctx).await;
+                    continue;
+                }
+                stop_reason = "repetition_detected".to_string();
+                Self::append_final_message(&mut messages, Some(REPETITION_STOPPED_MESSAGE));
+                ctx.stop_reason = Some("repetition_detected".to_string());
+                hook.after_iteration(&mut ctx).await;
+                final_result_content = Some(REPETITION_STOPPED_MESSAGE.to_string());
+                exhausted = false;
+                break 'outer;
+            }
 
             // ── Tool calls branch ─────────────────────────────────────────────
             if !response.tool_calls.is_empty() {
@@ -1278,6 +1307,7 @@ impl AgentRunner {
                 );
                 empty_retries = 0;
                 length_recoveries = 0;
+                repetition_recoveries = 0;
                 hook.after_iteration(&mut ctx).await;
                 continue;
             }
@@ -1446,6 +1476,7 @@ mod tests {
     use crate::bus::events::OutboundMessage;
     use crate::providers::base::{GenerationSettings, LLMProviderDyn, LLMResponse};
     use crate::providers::registry::ProviderSpec;
+    use crate::utils::runtime::REPETITION_RECOVERY_PROMPT;
 
     fn unused_message_circuit_breaker() -> Arc<Mutex<MessageCircuitBreaker>> {
         Arc::new(Mutex::new(MessageCircuitBreaker::new(
@@ -4153,5 +4184,82 @@ mod tests {
             })
             .await;
         assert_eq!(*seen.lock().unwrap(), ["pre_model", "final_response"]);
+    }
+
+    /// A response as the provider returns it after the repetition guard cut a stream.
+    fn looping_llm_response() -> LLMResponse {
+        LLMResponse {
+            finish_reason: REPETITION_FINISH_REASON.into(),
+            ..LLMResponse::default()
+        }
+    }
+
+    fn user_prompt_spec(max_iterations: usize) -> AgentRunSpec {
+        AgentRunSpec {
+            initial_messages: vec![serde_json::json!({"role": "user", "content": "go"})],
+            model: "test".into(),
+            max_iterations,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_looping_reply_is_retried_with_a_corrective_prompt() {
+        let runner = AgentRunner::new(ScriptedProvider::new_boxed(vec![
+            looping_llm_response(),
+            text_llm_response("back on track"),
+        ]));
+
+        let result = runner.run(user_prompt_spec(5)).await;
+
+        assert_eq!(result.stop_reason, "completed");
+        assert_eq!(result.final_content.as_deref(), Some("back on track"));
+        let corrective_prompts = result
+            .messages
+            .iter()
+            .filter(|message| message["content"] == REPETITION_RECOVERY_PROMPT)
+            .count();
+        assert_eq!(corrective_prompts, 1);
+    }
+
+    #[tokio::test]
+    async fn repeated_looping_ends_the_turn_with_an_explicit_reason() {
+        let runner = AgentRunner::new(ScriptedProvider::new_boxed(vec![
+            looping_llm_response(),
+            looping_llm_response(),
+            looping_llm_response(),
+            text_llm_response("never reached"),
+        ]));
+
+        let result = runner.run(user_prompt_spec(10)).await;
+
+        assert_eq!(result.stop_reason, "repetition_detected");
+        assert_eq!(
+            result.final_content.as_deref(),
+            Some(REPETITION_STOPPED_MESSAGE)
+        );
+        let corrective_prompts = result
+            .messages
+            .iter()
+            .filter(|message| message["content"] == REPETITION_RECOVERY_PROMPT)
+            .count();
+        assert_eq!(corrective_prompts, MAX_REPETITION_RECOVERIES);
+    }
+
+    #[tokio::test]
+    async fn a_discarded_loop_leaves_no_partial_assistant_message() {
+        let runner = AgentRunner::new(ScriptedProvider::new_boxed(vec![
+            looping_llm_response(),
+            text_llm_response("fine"),
+        ]));
+
+        let result = runner.run(user_prompt_spec(5)).await;
+
+        let roles: Vec<&str> = result
+            .messages
+            .iter()
+            .filter_map(|message| message["role"].as_str())
+            .collect();
+        assert_eq!(roles, ["user", "user", "assistant"]);
     }
 }

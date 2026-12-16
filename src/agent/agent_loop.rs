@@ -618,6 +618,12 @@ impl AgentLoop {
         let max_tool_result_chars = agents_cfg.max_tool_result_chars;
         let reasoning_replay_keep_recent = agents_cfg.reasoning_replay_keep_recent;
         let current_turn_compaction = agents_cfg.current_turn_compaction;
+        crate::providers::generation_guard::configure(
+            crate::providers::generation_guard::GuardSettings {
+                enabled: agents_cfg.repetition_guard,
+                repeat_threshold: agents_cfg.repetition_threshold as usize,
+            },
+        );
         let max_iterations = agents_cfg.max_tool_iterations;
         let context_block_limit = agents_cfg.context_block_limit;
         let provider_retry_mode = agents_cfg.provider_retry_mode;

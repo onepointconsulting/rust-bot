@@ -10,6 +10,9 @@ use futures::StreamExt;
 use tokio::time::timeout;
 
 use crate::providers::base::{LLMResponse, LLMUsage};
+use crate::providers::generation_guard::{
+    REPETITION_FINISH_REASON, RepetitionFinding, StreamGuard, StreamPart,
+};
 use crate::providers::openai_compat_provider::OpenAICompatProvider;
 
 const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
@@ -250,13 +253,46 @@ where
 /// The stream fails with an error response when no bytes arrive for `idle_timeout`,
 /// when the buffer grows past [`MAX_SSE_BUFFER_BYTES`] without a complete event, or
 /// when the accumulator rejects an event.
+///
+/// When the process-wide repetition guard is enabled (see
+/// [`crate::providers::generation_guard`]), the stream is dropped as soon as the model
+/// starts looping and the response carries [`REPETITION_FINISH_REASON`].
 pub(crate) async fn consume_sse_events<S, B, A, F, Fut>(
+    byte_stream: S,
+    accumulator: A,
+    idle_timeout: Duration,
+    idle_timeout_s: u64,
+    on_content_delta: &Option<F>,
+    on_progress: &Option<crate::providers::base::BoxedProgressCallback>,
+) -> LLMResponse
+where
+    S: futures::Stream<Item = Result<B, reqwest::Error>> + Unpin,
+    B: AsRef<[u8]>,
+    A: SseEventAccumulator,
+    F: Fn(String) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    consume_sse_events_guarded(
+        byte_stream,
+        accumulator,
+        idle_timeout,
+        idle_timeout_s,
+        on_content_delta,
+        on_progress,
+        StreamGuard::from_current_settings(),
+    )
+    .await
+}
+
+/// [`consume_sse_events`] with an explicit repetition guard (`None` disables the check).
+pub(crate) async fn consume_sse_events_guarded<S, B, A, F, Fut>(
     mut byte_stream: S,
     mut accumulator: A,
     idle_timeout: Duration,
     idle_timeout_s: u64,
     on_content_delta: &Option<F>,
     on_progress: &Option<crate::providers::base::BoxedProgressCallback>,
+    mut guard: Option<StreamGuard>,
 ) -> LLMResponse
 where
     S: futures::Stream<Item = Result<B, reqwest::Error>> + Unpin,
@@ -276,6 +312,15 @@ where
                 }
                 Ok(SseData::Json(data)) => match accumulator.apply_event(&data) {
                     Ok(deltas) => {
+                        if let Some(finding) = guard_check(&mut guard, &deltas) {
+                            return interrupted_by_repetition(
+                                accumulator,
+                                streamed_reasoning,
+                                on_progress,
+                                finding,
+                            )
+                            .await;
+                        }
                         streamed_reasoning |=
                             forward_deltas(deltas, on_content_delta, on_progress).await;
                     }
@@ -308,6 +353,15 @@ where
                     match take_sse_event(&mut buffer) {
                         Some(Ok(SseData::Json(data))) => match accumulator.apply_event(&data) {
                             Ok(deltas) => {
+                                if let Some(finding) = guard_check(&mut guard, &deltas) {
+                                    return interrupted_by_repetition(
+                                        accumulator,
+                                        streamed_reasoning,
+                                        on_progress,
+                                        finding,
+                                    )
+                                    .await;
+                                }
                                 streamed_reasoning |=
                                     forward_deltas(deltas, on_content_delta, on_progress).await;
                             }
@@ -351,6 +405,43 @@ where
     true
 }
 
+/// Feed one event's text to the repetition guard, if there is one.
+fn guard_check(
+    guard: &mut Option<StreamGuard>,
+    deltas: &StreamChunkDeltas,
+) -> Option<RepetitionFinding> {
+    let guard = guard.as_mut()?;
+    if let Some(reasoning) = deltas.reasoning.as_deref()
+        && let Some(finding) = guard.observe(StreamPart::Reasoning, reasoning)
+    {
+        return Some(finding);
+    }
+    let content = deltas.content.as_deref()?;
+    guard.observe(StreamPart::Content, content)
+}
+
+/// End a looping stream. Everything generated so far is discarded: partial reasoning is
+/// the loop itself and a partial tool call must never be executed. Token usage is kept.
+async fn interrupted_by_repetition<A: SseEventAccumulator>(
+    accumulator: A,
+    streamed_reasoning: bool,
+    on_progress: &Option<crate::providers::base::BoxedProgressCallback>,
+    finding: RepetitionFinding,
+) -> LLMResponse {
+    log::warn!(
+        "Stream interrupted: a line repeated {} times: {:?}",
+        finding.repetitions,
+        finding.excerpt
+    );
+    let mut response = finish_stream(accumulator, streamed_reasoning, on_progress).await;
+    response.content = None;
+    response.reasoning_content = None;
+    response.thinking_blocks = None;
+    response.tool_calls.clear();
+    response.finish_reason = REPETITION_FINISH_REASON.to_string();
+    response
+}
+
 /// Close the reasoning progress stream (when reasoning was sent) and build the response.
 async fn finish_stream<A: SseEventAccumulator>(
     accumulator: A,
@@ -382,6 +473,7 @@ pub(crate) fn stream_idle_timeout() -> (Duration, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::generation_guard::GuardSettings;
 
     #[test]
     fn parse_sse_data_done() {
@@ -540,5 +632,144 @@ mod tests {
                 (String::new(), ProgressKind::ReasoningEnd),
             ]
         );
+    }
+
+    /// One SSE frame carrying a reasoning delta.
+    fn reasoning_frame(text: &str) -> String {
+        let chunk = serde_json::json!({"choices": [{"delta": {"reasoning_content": text}}]});
+        format!("data: {chunk}\n\n")
+    }
+
+    const LOOPING_LINE: &str = "Let me use strings to find the operand format in the binary.";
+
+    fn guard(threshold: usize) -> Option<StreamGuard> {
+        StreamGuard::from_settings(GuardSettings {
+            enabled: true,
+            repeat_threshold: threshold,
+        })
+    }
+
+    #[tokio::test]
+    async fn looping_reasoning_interrupts_the_stream_and_discards_partial_output() {
+        let mut frames: Vec<String> = (0..50)
+            .map(|_| reasoning_frame(&format!("{LOOPING_LINE}\n")))
+            .collect();
+        frames.push("data: [DONE]\n\n".to_string());
+        let consumed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&consumed);
+        let stream = futures::stream::iter(frames.into_iter().map(move |frame| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok::<_, reqwest::Error>(frame.into_bytes())
+        }));
+
+        let no_content: Option<fn(String) -> std::future::Ready<()>> = None;
+        let response = consume_sse_events_guarded(
+            stream,
+            StreamAccumulator::new(),
+            Duration::from_secs(5),
+            5,
+            &no_content,
+            &None,
+            guard(5),
+        )
+        .await;
+
+        assert_eq!(response.finish_reason, REPETITION_FINISH_REASON);
+        assert!(response.content.is_none());
+        assert!(response.reasoning_content.is_none());
+        assert!(response.tool_calls.is_empty());
+        // The consumer stopped reading as soon as the fifth repeat arrived.
+        assert_eq!(consumed.load(std::sync::atomic::Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn a_looping_stream_closes_the_reasoning_progress_stream() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::bus::outbound_events::ProgressKind;
+        use crate::providers::base::BoxedProgressCallback;
+
+        let frames: Vec<_> = (0..6)
+            .map(|_| {
+                Ok::<_, reqwest::Error>(reasoning_frame(&format!("{LOOPING_LINE}\n")).into_bytes())
+            })
+            .collect();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_cb = Arc::clone(&events);
+        let on_progress: BoxedProgressCallback = Box::new(move |_, kind| {
+            events_cb.lock().unwrap().push(kind);
+            Box::pin(async {})
+        });
+
+        let no_content: Option<fn(String) -> std::future::Ready<()>> = None;
+        let response = consume_sse_events_guarded(
+            futures::stream::iter(frames),
+            StreamAccumulator::new(),
+            Duration::from_secs(5),
+            5,
+            &no_content,
+            &Some(on_progress),
+            guard(4),
+        )
+        .await;
+
+        assert_eq!(response.finish_reason, REPETITION_FINISH_REASON);
+        let events = events.lock().unwrap();
+        assert_eq!(events.last(), Some(&ProgressKind::ReasoningEnd));
+    }
+
+    #[tokio::test]
+    async fn varied_reasoning_is_not_interrupted() {
+        let mut frames: Vec<_> = (0..30)
+            .map(|index| {
+                Ok::<_, reqwest::Error>(
+                    reasoning_frame(&format!(
+                        "A different thought with enough text, number {index}\n"
+                    ))
+                    .into_bytes(),
+                )
+            })
+            .collect();
+        frames.push(Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec()));
+
+        let no_content: Option<fn(String) -> std::future::Ready<()>> = None;
+        let response = consume_sse_events_guarded(
+            futures::stream::iter(frames),
+            StreamAccumulator::new(),
+            Duration::from_secs(5),
+            5,
+            &no_content,
+            &None,
+            guard(3),
+        )
+        .await;
+
+        assert_eq!(response.finish_reason, "stop");
+        assert_eq!(response.content.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn the_guard_is_skipped_when_disabled() {
+        let mut frames: Vec<_> = (0..30)
+            .map(|_| {
+                Ok::<_, reqwest::Error>(reasoning_frame(&format!("{LOOPING_LINE}\n")).into_bytes())
+            })
+            .collect();
+        frames.push(Ok(b"data: [DONE]\n\n".to_vec()));
+
+        let no_content: Option<fn(String) -> std::future::Ready<()>> = None;
+        let response = consume_sse_events_guarded(
+            futures::stream::iter(frames),
+            StreamAccumulator::new(),
+            Duration::from_secs(5),
+            5,
+            &no_content,
+            &None,
+            None,
+        )
+        .await;
+
+        assert_ne!(response.finish_reason, REPETITION_FINISH_REASON);
+        assert!(response.reasoning_content.is_some());
     }
 }

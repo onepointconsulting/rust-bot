@@ -380,6 +380,9 @@ fn default_agent_reasoning_replay_keep_recent() -> u32 {
 fn default_agent_current_turn_compaction() -> crate::agent::turn_compaction::CurrentTurnCompaction {
     crate::agent::turn_compaction::CurrentTurnCompaction::Off
 }
+fn default_agent_repetition_threshold() -> u32 {
+    crate::providers::generation_guard::DEFAULT_REPEAT_THRESHOLD as u32
+}
 fn default_agent_provider_retry_mode() -> ProviderRetryMode {
     ProviderRetryMode::Standard
 }
@@ -589,6 +592,23 @@ pub struct AgentsConfig {
     #[garde(skip)]
     pub current_turn_compaction: crate::agent::turn_compaction::CurrentTurnCompaction,
 
+    /// When `true`, a model reply that starts looping (the same long line repeated many
+    /// times while streaming) is stopped, discarded and retried with a corrective prompt,
+    /// at most twice in a row. Off by default. Applies to OpenAI-compatible and Responses
+    /// providers.
+    #[serde(alias = "repetition_guard", default)]
+    #[garde(skip)]
+    pub repetition_guard: bool,
+
+    /// Repetitions of one line in reasoning text that trip the repetition guard. Visible
+    /// content uses twice this value. Values below 2 behave as 2.
+    #[serde(
+        alias = "repetition_threshold",
+        default = "default_agent_repetition_threshold"
+    )]
+    #[garde(skip)]
+    pub repetition_threshold: u32,
+
     #[serde(
         alias = "provider_retry_mode",
         default = "default_agent_provider_retry_mode"
@@ -680,6 +700,8 @@ impl Default for AgentsConfig {
             max_tool_result_chars: default_agent_max_tool_result_chars(),
             reasoning_replay_keep_recent: default_agent_reasoning_replay_keep_recent(),
             current_turn_compaction: default_agent_current_turn_compaction(),
+            repetition_guard: false,
+            repetition_threshold: default_agent_repetition_threshold(),
             provider_retry_mode: default_agent_provider_retry_mode(),
             reasoning_effort: None,
             timezone: default_agent_timezone(),
@@ -3331,6 +3353,17 @@ mod tests {
         let cfg: AgentsConfig =
             serde_json::from_str(r#"{"reasoningReplayKeepRecent": 12}"#).unwrap();
         assert_eq!(cfg.reasoning_replay_keep_recent, 12);
+    }
+
+    #[test]
+    fn test_agents_config_repetition_guard_defaults_off_and_parses() {
+        let cfg: AgentsConfig = serde_json::from_str(r#"{"model": "mistral"}"#).unwrap();
+        assert!(!cfg.repetition_guard);
+        assert_eq!(cfg.repetition_threshold, 8);
+        let cfg: AgentsConfig =
+            serde_json::from_str(r#"{"repetitionGuard": true, "repetitionThreshold": 5}"#).unwrap();
+        assert!(cfg.repetition_guard);
+        assert_eq!(cfg.repetition_threshold, 5);
     }
 
     #[test]

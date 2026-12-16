@@ -18,6 +18,17 @@ pub const FINALIZATION_RETRY_PROMPT: &str =
 pub const LENGTH_RECOVERY_PROMPT: &str = "Output limit reached. Continue exactly where you left off \
      — no recap, no apology. Break remaining work into smaller steps if needed.";
 
+/// Sent after a looping generation was interrupted and discarded.
+pub const REPETITION_RECOVERY_PROMPT: &str = "Your previous reply was stopped and discarded because it kept repeating the same text. \
+ The task is not complete. Do not repeat that analysis. \
+ Pick ONE concrete next action that produces new evidence or advances the required deliverable, \
+ and call the tool for it now. If the approach you were pursuing has failed repeatedly, \
+ choose a materially different one. Keep any working files you have already written.";
+
+/// Final message when repeated looping could not be recovered.
+pub const REPETITION_STOPPED_MESSAGE: &str = "I stopped because my replies kept looping on the same text and recovery did not help. \
+     The task is incomplete.";
+
 pub const TRUNCATED_TOOL_CALL_RECOVERY_PROMPT: &str = "Your previous tool call was cut off because the output token limit was reached. \
  The tool was NOT executed — its arguments were incomplete. \
  Do not repeat the same large tool call. \
@@ -110,6 +121,11 @@ pub fn build_finalization_retry_message() -> Value {
 /// Prompt the model to continue after hitting the output token limit.
 pub fn build_length_recovery_message() -> Value {
     serde_json::json!({ "role": "user", "content": LENGTH_RECOVERY_PROMPT })
+}
+
+/// Prompt the model to act after a looping generation was interrupted.
+pub fn build_repetition_recovery_message() -> Value {
+    serde_json::json!({ "role": "user", "content": REPETITION_RECOVERY_PROMPT })
 }
 
 // ── repeated external lookup throttling ──────────────────────────────────────

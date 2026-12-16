@@ -21,6 +21,9 @@ DEFAULT_CONTEXT_WINDOW_TOKENS = 98304
 #: Per-reply output cap. Too small and long reasoning or file-writing tool calls are
 #: cut off, which wastes iterations and can end a task early.
 DEFAULT_MAX_TOKENS = 16384
+# Qwen's thinking models are documented to loop at near-greedy temperatures; 0.6 is the
+# value their model card recommends for thinking mode.
+DEFAULT_TEMPERATURE = 0.6
 DEFAULT_MAX_TOOL_ITERATIONS = 250
 
 
@@ -58,7 +61,8 @@ def build_rust_bot_config(
     restriction (tasks use absolute paths such as ``/app``). Everything interactive or
     irrelevant to a one-shot run (question tool, web tools, skills, heartbeat, session
     resume) is switched off. ``currentTurnCompaction`` is ``clear`` because one benchmark
-    task is a single long turn that would otherwise overflow the context window.
+    task is a single long turn that would otherwise overflow the context window, and
+    ``repetitionGuard`` stops and retries replies that loop on the same text.
     ``context_window_tokens`` must match the vLLM server's
     ``--max-model-len``, otherwise requests are rejected.
     """
@@ -70,10 +74,11 @@ def build_rust_bot_config(
             "mode": "standard",
             "maxTokens": max_tokens,
             "contextWindowTokens": context_window_tokens,
-            "temperature": 0.1,
+            "temperature": DEFAULT_TEMPERATURE,
             "maxToolIterations": max_tool_iterations,
             "maxToolResultChars": 16000,
             "currentTurnCompaction": "clear",
+            "repetitionGuard": True,
             "reasoningEffort": None,
             "timezone": "UTC",
             "sessionTtlMinutes": 0,

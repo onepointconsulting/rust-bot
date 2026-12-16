@@ -50,6 +50,8 @@ test_out.txt
 
 # Terminal-Bench harness output and Python bytecode
 bench/jobs/
+bench/run.ps1
+jobs/
 __pycache__/
 *.pyc
 !bench/*.py

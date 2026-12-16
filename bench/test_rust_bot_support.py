@@ -41,6 +41,12 @@ def test_config_enables_current_turn_compaction():
     assert _config()["agents"]["currentTurnCompaction"] == "clear"
 
 
+def test_config_enables_the_repetition_guard_and_a_non_greedy_temperature():
+    agents = _config()["agents"]
+    assert agents["repetitionGuard"] is True
+    assert agents["temperature"] == 0.6
+
+
 def test_config_points_at_the_endpoint_and_keeps_the_key_out_of_the_file():
     config = _config()
     custom = config["providers"]["custom"]
