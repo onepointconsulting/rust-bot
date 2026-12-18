@@ -227,6 +227,56 @@ pub fn begin_turn(
     true
 }
 
+/// Re-adopt a turn the gateway reports as still running after a reconnect.
+///
+/// `attached` replaces the transcript with the persisted history (which
+/// already holds the user's prompt) and forgets the in-flight turn, so
+/// without this the still-running turn's `delta`/tool frames have nowhere to
+/// land. Pushes only a streaming assistant placeholder — never a user
+/// bubble, unlike [`begin_turn`] — and records it in `turn_index`.
+///
+/// Returns `false` without touching anything if `turn_id` is already tracked.
+pub fn resume_turn(
+    entries: &mut Vec<ChatEntry>,
+    turn_index: &mut HashMap<String, u64>,
+    next_id: &mut u64,
+    turn_id: &str,
+) -> bool {
+    if turn_index.contains_key(turn_id) {
+        return false;
+    }
+    let placeholder_id = *next_id;
+    entries.push(ChatEntry {
+        id: placeholder_id,
+        role: Role::Assistant,
+        content: String::new(),
+        attachments: Vec::new(),
+        streaming: true,
+        tool_events: None,
+        reasoning: None,
+        user_id: None,
+        timestamp: None,
+    });
+    *next_id = placeholder_id + 1;
+    turn_index.insert(turn_id.to_string(), placeholder_id);
+    true
+}
+
+/// Decide whether a `goal_status` frame means "adopt this turn as in flight":
+/// the gateway says it is `running`, names its `turn_id`, and this client is
+/// not already tracking a turn (the same-tab case, where the optimistic
+/// insert already set `active_turn_id`).
+pub fn running_turn_to_adopt<'a>(
+    status: &str,
+    turn_id: Option<&'a str>,
+    active_turn_id: Option<&str>,
+) -> Option<&'a str> {
+    if status != "running" || active_turn_id.is_some() {
+        return None;
+    }
+    turn_id.filter(|id| !id.is_empty())
+}
+
 /// Append a `delta` event's text chunk onto the entry tracking `turn_id`.
 pub fn apply_delta(
     entries: &mut Vec<ChatEntry>,
@@ -1494,6 +1544,57 @@ mod tests {
         );
         assert_eq!(entries.len(), 1, "no new bubbles should have been added");
         assert_eq!(next_id, 8, "next_id must be untouched on a no-op");
+    }
+
+    #[test]
+    fn resume_turn_adds_only_a_streaming_placeholder_and_indexes_it() {
+        let mut entries = vec![assistant_entry(3)];
+        let mut turn_index = HashMap::new();
+        let mut next_id = 4u64;
+
+        let resumed = resume_turn(&mut entries, &mut turn_index, &mut next_id, "turn-9");
+
+        assert!(resumed);
+        assert_eq!(entries.len(), 2, "exactly one entry is added");
+        assert_eq!(entries[1].role, Role::Assistant);
+        assert!(entries[1].streaming);
+        assert_eq!(turn_index.get("turn-9"), Some(&4));
+        assert_eq!(next_id, 5);
+    }
+
+    #[test]
+    fn resume_turn_is_a_no_op_for_an_already_tracked_turn() {
+        let mut entries = vec![assistant_entry(7)];
+        let mut turn_index = index_with("turn-1", 7);
+        let mut next_id = 8u64;
+
+        assert!(!resume_turn(&mut entries, &mut turn_index, &mut next_id, "turn-1"));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(next_id, 8);
+    }
+
+    #[test]
+    fn delta_after_resume_turn_lands_in_the_placeholder() {
+        let mut entries = Vec::new();
+        let mut turn_index = HashMap::new();
+        let mut next_id = 0u64;
+        resume_turn(&mut entries, &mut turn_index, &mut next_id, "turn-1");
+
+        apply_delta(&mut entries, &turn_index, "turn-1", "hello");
+
+        assert_eq!(entries[0].content, "hello");
+    }
+
+    #[test]
+    fn running_turn_to_adopt_only_for_running_named_turn_with_none_active() {
+        assert_eq!(running_turn_to_adopt("running", Some("t"), None), Some("t"));
+        assert_eq!(running_turn_to_adopt("idle", Some("t"), None), None);
+        assert_eq!(running_turn_to_adopt("running", None, None), None);
+        assert_eq!(running_turn_to_adopt("running", Some(""), None), None);
+        assert_eq!(
+            running_turn_to_adopt("running", Some("t"), Some("other")),
+            None
+        );
     }
 
     #[test]

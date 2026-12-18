@@ -633,6 +633,24 @@ fn start_local_turn(
     ctx.split_stream_on_next_delta.set(false);
 }
 
+/// Re-adopt the turn a re-attached gateway says is still running, so its
+/// remaining frames render and the composer shows Stop again. See
+/// [`state::resume_turn`] for why `attached` leaves nothing to receive them.
+fn adopt_running_turn(ctx: &WsContext, turn_id: &str) {
+    let mut entries = ctx.entries.get_untracked();
+    let mut turn_index = ctx.turn_index.get_untracked();
+    let mut next_id = ctx.next_id.get_untracked();
+    if !state::resume_turn(&mut entries, &mut turn_index, &mut next_id, turn_id) {
+        return;
+    }
+    persist_entries(&entries);
+    ctx.entries.set(entries);
+    ctx.turn_index.set(turn_index);
+    ctx.next_id.set(next_id);
+    ctx.active_turn_id.set(Some(turn_id.to_string()));
+    ctx.split_stream_on_next_delta.set(false);
+}
+
 fn append_finished_assistant_entry(
     ctx: &WsContext,
     text: String,
@@ -948,6 +966,14 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             log::info!(
                 "goal status: chat_id={chat_id} status={status} started_at={started_at:?} turn_id={turn_id:?} background_agents={background_agents:?} working_on_results={working_on_results:?}"
             );
+            // A re-attach clears the in-flight turn; the gateway replays
+            // `running` + `turn_id` so a still-running turn can be followed.
+            let active_turn = ctx.active_turn_id.get_untracked();
+            if let Some(running_turn) =
+                state::running_turn_to_adopt(&status, turn_id.as_deref(), active_turn.as_deref())
+            {
+                adopt_running_turn(ctx, running_turn);
+            }
             ctx.background_agents.update(|running| {
                 *running = state::background_agents_after(*running, background_agents);
             });
