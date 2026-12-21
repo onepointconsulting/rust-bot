@@ -439,13 +439,20 @@ fn SessionUsageChip(usage: Signal<Option<SessionTokenUsage>>) -> impl IntoView {
     }
 }
 
+/// The composer text that runs skill `skill_name`: `/<name> ` with a trailing
+/// space, ready for the user to type arguments after it.
+fn skill_command_draft(skill_name: &str) -> String {
+    format!("/{skill_name} ")
+}
+
 /// Skills drop-up, rendered on the toolbar row immediately before
 /// [`ModelPresetPicker`]. Absent entirely (not just disabled) when `skills`
 /// is empty — `web-chat` (no gateway skills protocol) never sets this, and
 /// an older/HTTP gateway with no catalog yet shouldn't show a trigger with
-/// nothing to browse. Read-only: name + description, no activation.
+/// nothing to browse. Choosing a skill puts `/<name> ` in the composer
+/// (see [`skill_command_draft`]) so the user can add arguments and send it.
 #[component]
-fn SkillsPopup(skills: Signal<Vec<SkillSummary>>) -> impl IntoView {
+fn SkillsPopup(skills: Signal<Vec<SkillSummary>>, draft: RwSignal<String>) -> impl IntoView {
     let menu_open = RwSignal::new(false);
 
     view! {
@@ -498,10 +505,21 @@ fn SkillsPopup(skills: Signal<Vec<SkillSummary>>) -> impl IntoView {
                             key=|skill| skill.name.clone()
                             let(skill)
                         >
-                            <div class="px-3 py-2">
+                            <button
+                                type="button"
+                                role="menuitem"
+                                class="block w-full px-3 py-2 text-left hover:bg-slate-50"
+                                on:click={
+                                    let command_draft = skill_command_draft(&skill.name);
+                                    move |_| {
+                                        draft.set(command_draft.clone());
+                                        menu_open.set(false);
+                                    }
+                                }
+                            >
                                 <p class="text-sm font-medium text-slate-700">{skill.name.clone()}</p>
                                 <p class="line-clamp-2 text-xs text-slate-500">{skill.description.clone()}</p>
-                            </div>
+                            </button>
                         </For>
                     </div>
                 </div>
@@ -1092,7 +1110,7 @@ pub fn ChatInput(
 
                 {move || {
                     match skills {
-                        Some(skills) => view! { <SkillsPopup skills=skills /> }.into_any(),
+                        Some(skills) => view! { <SkillsPopup skills=skills draft=draft /> }.into_any(),
                         None => view! { <></> }.into_any(),
                     }
                 }}
@@ -1143,7 +1161,12 @@ pub fn ChatInput(
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_mode_label, should_recall_previous_message};
+    use super::{agent_mode_label, should_recall_previous_message, skill_command_draft};
+
+    #[test]
+    fn skill_command_draft_is_a_slash_command_with_room_for_arguments() {
+        assert_eq!(skill_command_draft("tdd"), "/tdd ");
+    }
 
     #[test]
     fn agent_mode_label_replaces_underscores_with_spaces() {

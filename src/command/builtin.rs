@@ -7,6 +7,7 @@ use crate::{
         skill_operation::SkillOperation,
         skill_proposals::{SkillProposal, SkillProposalStore},
         skill_store::SkillChange,
+        skills::SkillSummary,
         subagent::format_subagents_list,
         tools::{
             mcp::{load_mcp_tools_from_config, mcp_presets_api},
@@ -35,6 +36,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use futures::FutureExt;
+use std::str::FromStr;
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -1197,6 +1199,46 @@ impl CommandHandler for CmdMode {
     }
 }
 
+struct CmdSkills;
+
+/// List the installed skills; each runs by typing `/<name> [args]`.
+#[async_trait]
+impl CommandHandler for CmdSkills {
+    async fn handle(&self, ctx: &CommandContext) -> OutboundMessage {
+        let Some(agent_loop) = &ctx.agent_loop else {
+            return reply_no_loop(ctx, "/skills");
+        };
+        let summaries = agent_loop.skills_loader().list_skill_summaries();
+        reply_as_markdown(ctx, format_skill_list(&summaries))
+    }
+}
+
+/// The `/skills` reply: one line per skill with the first line of its
+/// description, and how to run one. Skills named like a builtin command are
+/// marked, since the builtin wins when typed.
+fn format_skill_list(summaries: &[SkillSummary]) -> String {
+    if summaries.is_empty() {
+        return "No skills installed.".to_string();
+    }
+    let lines: Vec<String> = summaries
+        .iter()
+        .map(|summary| {
+            let first_line = summary.description.lines().next().unwrap_or("").trim();
+            let shadowed = if ChatCommand::from_str(&summary.name.to_lowercase()).is_ok() {
+                " _(shadowed by the builtin command of the same name)_"
+            } else {
+                ""
+            };
+            format!("- **/{}** — {first_line}{shadowed}", summary.name)
+        })
+        .collect();
+    format!(
+        "Skills ({} installed). Run one with `/<name> [arguments]`:\n{}",
+        lines.len(),
+        lines.join("\n")
+    )
+}
+
 struct CmdTools;
 
 #[async_trait]
@@ -1601,6 +1643,7 @@ fn build_help_text() -> String {
         "/dream-log — Show what the last Dream changed",
         "/dream-restore — Revert memory and skills to a previous state",
         "/skills-review — Review skill changes Dream proposed: /skills-review <id>, /skills-review accept|reject <id>|all",
+        "/skills — List installed skills; run one by typing /<skill-name> [arguments]",
         "/help — Show available commands",
         "/mcp-list — List available MCP servers",
         "/mcp-preset <list|info|enable|disable|test> [name] [key=value ...] — Manage MCP server presets (e.g. github, playwright); info shows the fields a preset needs; enable/disable require a restart to take effect",
@@ -1664,6 +1707,7 @@ pub fn register_builtin_commands(router: &mut CommandRouter) {
     );
     router.exact(ChatCommand::McpList.to_string(), Arc::new(CmdMcpList));
     router.prefix(ChatCommand::McpPreset.to_string(), Arc::new(CmdMcpPreset));
+    router.exact(ChatCommand::Skills.to_string(), Arc::new(CmdSkills));
     router.exact(ChatCommand::Tools.to_string(), Arc::new(CmdTools));
     router.exact(ChatCommand::Revoke.to_string(), Arc::new(CmdRevoke));
     router.prefix(ChatCommand::Workspace.to_string(), Arc::new(CmdWorkspace));
@@ -1702,6 +1746,29 @@ mod tests {
             description: description.to_string(),
             exposure,
         }
+    }
+
+    #[test]
+    fn format_skill_list_shows_first_description_line_and_usage() {
+        let content = format_skill_list(&[
+            SkillSummary {
+                name: "tdd".into(),
+                description: "Test-driven development.\nMore detail.".into(),
+            },
+            SkillSummary {
+                name: "help".into(),
+                description: "Shadowed.".into(),
+            },
+        ]);
+        assert!(content.contains("Skills (2 installed)"));
+        assert!(content.contains("- **/tdd** — Test-driven development."));
+        assert!(!content.contains("More detail."));
+        assert!(content.contains("- **/help** — Shadowed. _(shadowed by the builtin"));
+    }
+
+    #[test]
+    fn format_skill_list_reports_when_there_are_no_skills() {
+        assert_eq!(format_skill_list(&[]), "No skills installed.");
     }
 
     #[test]

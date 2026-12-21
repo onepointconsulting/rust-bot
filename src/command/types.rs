@@ -43,6 +43,7 @@ pub enum ChatCommand {
     DreamRestore,
     #[serde(rename = "skills-review", alias = "skillsreview")]
     SkillsReview,
+    Skills,
     McpList,
     McpPreset,
     Tools,
@@ -75,6 +76,7 @@ impl std::str::FromStr for ChatCommand {
             "dream-log" => Ok(ChatCommand::DreamLog),
             "dream-restore" => Ok(ChatCommand::DreamRestore),
             "skills-review" => Ok(ChatCommand::SkillsReview),
+            "skills" => Ok(ChatCommand::Skills),
             "mcp-list" => Ok(ChatCommand::McpList),
             "mcp-preset" => Ok(ChatCommand::McpPreset),
             "tools" => Ok(ChatCommand::Tools),
@@ -104,6 +106,7 @@ impl std::fmt::Display for ChatCommand {
             ChatCommand::DreamLog => write!(f, "/dream-log"),
             ChatCommand::DreamRestore => write!(f, "/dream-restore"),
             ChatCommand::SkillsReview => write!(f, "/skills-review"),
+            ChatCommand::Skills => write!(f, "/skills"),
             ChatCommand::McpList => write!(f, "/mcp-list"),
             ChatCommand::McpPreset => write!(f, "/mcp-preset"),
             ChatCommand::Tools => write!(f, "/tools"),
@@ -298,6 +301,18 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ChatCommand::SkillsReview).unwrap(),
             "\"skills-review\""
+        );
+    }
+
+    #[test]
+    fn skills_parses_displays_and_is_distinct_from_skills_review() {
+        assert_eq!(ChatCommand::from_str("skills"), Ok(ChatCommand::Skills));
+        assert_eq!(ChatCommand::Skills.to_string(), "/skills");
+        assert!(!ChatCommand::Skills.accepts_args());
+        assert_eq!(ChatCommand::Skills.lifecycle(), None);
+        assert_eq!(
+            serde_json::to_string(&ChatCommand::Skills).unwrap(),
+            "\"skills\""
         );
     }
 

@@ -37,7 +37,11 @@ pub fn run_onboard(args: OnboardArgs) -> Result<(), CliError> {
     let config = if config_path.exists() {
         match prompt_existing_config_choice(&config_path) {
             ExistingConfigChoice::Overwrite => {
-                let config = new_default_config(&layout, Some(workspace_override));
+                let config = build_new_instance_config(
+                    &layout,
+                    Some(workspace_override),
+                    &WebUiSetup::Offer(WebUiOptions::interactive(true)),
+                )?;
                 save_config(&config, Some(config_path.clone()))?;
                 print_onboard_ok(format!(
                     "Config reset to defaults at {}",
@@ -165,7 +169,7 @@ pub fn prompt_existing_config_choice(config_path: &Path) -> ExistingConfigChoice
         yellow.render_reset()
     );
     println!(
-        "  {}y{} = overwrite with defaults (existing values will be lost)",
+        "  {}y{} = overwrite with new configuration (existing values will be lost)",
         bold.render(),
         bold.render_reset()
     );

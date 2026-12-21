@@ -14,6 +14,7 @@ use tera::Context;
 
 use crate::{
     agent::model_runtime::ModelRuntime,
+    command::skill_command::{SKILL_INVOCATION_KEY, append_skill_invocation},
     config::paths::get_legacy_sessions_dir,
     providers::base::{LLMResponse, LLMUsage},
     runtime_context::{
@@ -678,7 +679,11 @@ impl Session {
             Some(runtime_context)
                 if role == "user" && message.get("content").is_some_and(Value::is_string) =>
             {
-                prepend_runtime_context(runtime_context, content)
+                let with_prefix = prepend_runtime_context(runtime_context, content);
+                match message.get(SKILL_INVOCATION_KEY).and_then(Value::as_str) {
+                    Some(skill_block) => append_skill_invocation(&with_prefix, skill_block),
+                    None => with_prefix,
+                }
             }
             _ => content.to_string(),
         }

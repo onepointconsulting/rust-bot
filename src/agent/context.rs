@@ -72,6 +72,32 @@ impl ContextBuilder {
         }
     }
 
+    /// The skills loader this builder reads skills from.
+    pub fn skills(&self) -> &SkillsLoader {
+        &self.skills
+    }
+
+    /// The skill block for `text` when it is `/<skill-name> [args]` naming an
+    /// installed skill, else `None`.
+    ///
+    /// Callers must try builtin commands first: those win over a skill of the
+    /// same name. A skill whose `SKILL.md` cannot be read is treated as absent.
+    pub fn skill_invocation_block(&self, text: &str) -> Option<String> {
+        let skill_names: Vec<String> = self
+            .skills
+            .list_skill_summaries()
+            .into_iter()
+            .map(|summary| summary.name)
+            .collect();
+        let invocation = crate::command::skill_command::parse_skill_invocation(text, &skill_names)?;
+        let instructions = self.skills.load_skill_instructions(&invocation.name)?;
+        Some(crate::command::skill_command::build_skill_invocation_block(
+            &invocation.name,
+            &instructions,
+            &invocation.args,
+        ))
+    }
+
     /// Add a section to every full system prompt, after the skills.
     pub fn with_prompt_section(mut self, section: PromptSection) -> Self {
         self.prompt_sections.push(section);
@@ -887,6 +913,31 @@ mod tests {
             format!("---\n{frontmatter}---\n{body}"),
         )
         .unwrap();
+    }
+
+    // ── skill_invocation_block ────────────────────────────────────────────────
+
+    #[test]
+    fn skill_invocation_block_carries_instructions_without_frontmatter_and_args() {
+        let tmp = TempDir::new().unwrap();
+        write_skill_md(&tmp, "demo", "description: A demo\n", "Do the demo steps.");
+        let block = make_builder(&tmp)
+            .skill_invocation_block("/Demo  fast please")
+            .expect("an installed skill should resolve");
+        assert_eq!(
+            block,
+            "[Skill Invocation: demo]\nDo the demo steps.\n\nArguments: fast please"
+        );
+        assert!(!block.contains("description:"));
+    }
+
+    #[test]
+    fn skill_invocation_block_is_none_for_plain_text_and_unknown_skills() {
+        let tmp = TempDir::new().unwrap();
+        write_skill_md(&tmp, "demo", "description: A demo\n", "Body");
+        let builder = make_builder(&tmp);
+        assert_eq!(builder.skill_invocation_block("hello"), None);
+        assert_eq!(builder.skill_invocation_block("/nope"), None);
     }
 
     // ── build_system_prompt ───────────────────────────────────────────────────

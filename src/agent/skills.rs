@@ -189,6 +189,14 @@ impl SkillsLoader {
         None
     }
 
+    /// A skill's instructions: its `SKILL.md` with the YAML frontmatter removed.
+    ///
+    /// Same lookup order as [`Self::load_skill`]; `None` when the skill is absent.
+    pub fn load_skill_instructions(&self, name: &str) -> Option<String> {
+        self.load_skill(name)
+            .map(|markdown| self.strip_frontmatter(&markdown))
+    }
+
     /// Load specific skills for inclusion in agent context.
     ///
     /// For each name in `skill_names` (in order), loads the skill when present and appends a

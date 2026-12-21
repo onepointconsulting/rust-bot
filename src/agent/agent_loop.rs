@@ -63,6 +63,9 @@ use crate::bus::outbound_events::{
 use crate::bus::queue::MessageBus;
 use crate::channels::websocket::webui::metadata::WEBUI_SYSTEM_TURN_PREFIX;
 use crate::command::CommandContext;
+use crate::command::skill_command::{
+    SKILL_INVOCATION_KEY, append_skill_invocation, split_skill_invocation,
+};
 use crate::command::types::ChatCommand;
 use crate::command::{CommandRouter, builtin::register_builtin_commands};
 use crate::config::schema::{
@@ -1447,6 +1450,11 @@ impl AgentLoop {
         total
     }
 
+    /// The loader for the skills installed in this loop's workspace and the bundled set.
+    pub fn skills_loader(&self) -> &crate::agent::skills::SkillsLoader {
+        self.context.skills()
+    }
+
     /// Update context for all tools that need routing info.
     pub fn set_tool_context(&self, channel: &str, chat_id: &str, message_id: Option<&str>) {
         let registry = self.tools.lock().unwrap_or_else(|e| e.into_inner());
@@ -2824,6 +2832,18 @@ impl AgentLoop {
                         else {
                             continue;
                         };
+                        // A skill block the user's `/<skill>` turn carried goes beside
+                        // the typed text too, so history shows what was typed.
+                        let user_text = match split_skill_invocation(&user_text) {
+                            Some((typed_text, skill_block)) => {
+                                entry.insert(
+                                    SKILL_INVOCATION_KEY.into(),
+                                    Value::String(skill_block.to_string()),
+                                );
+                                typed_text.to_string()
+                            }
+                            None => user_text,
+                        };
                         entry.insert("content".into(), Value::String(user_text));
                         entry.insert(
                             RUNTIME_CONTEXT_PREFIX_KEY.into(),
@@ -3055,9 +3075,15 @@ impl AgentLoop {
         log::info!("Building messages with media: {}", media.is_some());
         let runtime_context_blocks =
             crate::runtime_context::runtime_context_blocks_from_metadata(&msg.metadata);
+        // `/<skill-name> args` (not a builtin, or dispatch would have answered it):
+        // the model also gets the skill's instructions after the typed text.
+        let model_text = match self.context.skill_invocation_block(raw) {
+            Some(skill_block) => append_skill_invocation(&msg.content, &skill_block),
+            None => msg.content.clone(),
+        };
         let initial_messages = self.context.build_messages(
             history.as_slice(),
-            msg.content.as_str(),
+            model_text.as_str(),
             None,
             media,
             Some(msg.channel.as_str()),
@@ -4998,6 +5024,33 @@ mod tests {
                 .is_none(),
             "a user message without injected context stores no prefix"
         );
+    }
+
+    /// A `/<skill>` turn: history keeps the typed text, the skill block rides
+    /// beside it, and replaying the session gives the model the exact text it
+    /// was sent (signed thinking blocks and the prompt cache depend on it).
+    #[test]
+    fn test_save_turn_stores_skill_block_beside_typed_text_and_replays_it() {
+        use crate::command::skill_command::build_skill_invocation_block;
+        let loop_ = make_save_turn_loop(1000);
+        let mut session = Session::new("test:save_turn_skill".into());
+        let runtime_context = format!("{RUNTIME_CONTEXT_TAG}\nCurrent Time: 2026-12-20 10:00");
+        let skill_block = build_skill_invocation_block("tdd", "Write the test first.", "parser");
+        let sent_to_model = format!("{runtime_context}\n\n/tdd parser\n\n{skill_block}");
+        let messages = vec![
+            json!({"role": "system", "content": "prompt"}),
+            json!({"role": "user", "content": sent_to_model.clone()}),
+        ];
+
+        loop_.save_turn(&mut session, &messages, 1);
+
+        assert_eq!(saved_content(&session.messages[0]), Some("/tdd parser"));
+        assert_eq!(
+            session.messages[0][SKILL_INVOCATION_KEY],
+            json!(skill_block)
+        );
+        let history = session.get_history(None);
+        assert_eq!(history[0]["content"], json!(sent_to_model));
     }
 
     /// The three-step check in miniature: the messages of turn 2 must begin
