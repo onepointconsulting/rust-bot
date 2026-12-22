@@ -62,6 +62,10 @@ pub struct ProviderSpec {
     pub supports_prompt_caching: bool,
 
     pub supports_max_completion_tokens: bool,
+
+    /// Whether assistant messages may carry `reasoning_content` back to the API.
+    /// Providers with a strict request schema (Mistral) reject the field with HTTP 422.
+    pub replays_reasoning_content: bool,
 }
 
 impl ProviderSpec {
@@ -98,6 +102,7 @@ impl Default for ProviderSpec {
             is_direct: false,
             supports_prompt_caching: false,
             supports_max_completion_tokens: false,
+            replays_reasoning_content: true,
         }
     }
 }
@@ -187,6 +192,7 @@ pub fn providers() -> Vec<ProviderSpec> {
             backend: "openai_compat".to_string(),
             default_api_base: Some(MISTRAL_API_BASE.to_string()),
             detect_by_base_keyword: PROVIDER_MISTRAL.to_string(),
+            replays_reasoning_content: false,
             ..ProviderSpec::default()
         },
         ProviderSpec {
@@ -227,6 +233,16 @@ mod tests {
         assert_eq!(spec.env_key, "TOGETHER_API_KEY");
         assert_eq!(spec.backend, "openai_compat");
         assert_eq!(spec.default_api_base.as_deref(), Some(TOGETHER_API_BASE));
+    }
+
+    #[test]
+    fn only_mistral_refuses_reasoning_content_replay() {
+        let refusing: Vec<String> = providers()
+            .into_iter()
+            .filter(|spec| !spec.replays_reasoning_content)
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(refusing, vec![PROVIDER_MISTRAL.to_string()]);
     }
 
     #[test]

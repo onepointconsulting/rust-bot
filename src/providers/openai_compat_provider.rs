@@ -627,6 +627,29 @@ impl OpenAICompatProvider {
         }
     }
 
+    /// Whether assistant `reasoning_content` may be sent back to this endpoint.
+    ///
+    /// Strict APIs (Mistral) answer HTTP 422 `extra_forbidden` when it is present. This is
+    /// false when the registry spec says so, or when the base URL points at Mistral while
+    /// the provider is configured as something generic such as `custom`.
+    fn replays_reasoning_content(spec: Option<&ProviderSpec>, api_base: Option<&str>) -> bool {
+        if let Some(spec) = spec
+            && !spec.replays_reasoning_content
+        {
+            return false;
+        }
+        !api_base.is_some_and(|base| base.to_lowercase().contains("mistral"))
+    }
+
+    /// Remove `reasoning_content` from every message (a no-op when none carries it).
+    fn strip_reasoning_content(messages: &mut [serde_json::Value]) {
+        for message in messages {
+            if let Some(object) = message.as_object_mut() {
+                object.remove("reasoning_content");
+            }
+        }
+    }
+
     fn map_request_message(msg: &serde_json::Value) -> Option<serde_json::Value> {
         let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
         let mut out = serde_json::Map::new();
@@ -722,10 +745,13 @@ impl OpenAICompatProvider {
         let sanitized_messages = Self::sanitize_messages(
             OpenAICompatProvider::sanitize_empty_content(messages).as_slice(),
         );
-        let chat_messages: Vec<serde_json::Value> = sanitized_messages
+        let mut chat_messages: Vec<serde_json::Value> = sanitized_messages
             .iter()
             .filter_map(Self::map_request_message)
             .collect();
+        if !Self::replays_reasoning_content(spec_option, self.api_base.as_deref()) {
+            Self::strip_reasoning_content(&mut chat_messages);
+        }
 
         let mut request = serde_json::json!({
             "model": model_name,
@@ -1380,6 +1406,7 @@ mod tests {
             is_direct: false,
             supports_prompt_caching: false,
             supports_max_completion_tokens: false,
+            replays_reasoning_content: true,
         };
         assert!(OpenAICompatProvider::uses_openrouter_attribution(
             Some(&spec),
@@ -2255,6 +2282,69 @@ mod tests {
         assert_eq!(
             request["messages"][1]["extra_content"],
             serde_json::json!({ "google": { "thought": true } })
+        );
+    }
+
+    /// Assistant history with a stored thought, tool call and a follow-up user turn.
+    fn history_with_reasoning() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({ "role": "user", "content": "hi" }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": "ok",
+                "reasoning_content": "step by step",
+                "tool_calls": [{
+                    "id": "abc123xyz", "type": "function",
+                    "function": { "name": "get_weather", "arguments": "{}" }
+                }]
+            }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "abc123xyz", "content": "sunny" }),
+        ]
+    }
+
+    /// Build a request for [`history_with_reasoning`] against `provider`.
+    fn request_for_reasoning_history(provider: &OpenAICompatProvider) -> serde_json::Value {
+        provider.build_request(
+            &history_with_reasoning(),
+            None,
+            Some("m".to_string()),
+            16,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn mistral_spec_drops_reasoning_content_but_keeps_the_rest() {
+        let provider = OpenAICompatProvider::new(
+            Some("k".to_string()),
+            None,
+            Some("m".to_string()),
+            None,
+            crate::providers::registry::find_by_name("mistral"),
+        );
+        let request = request_for_reasoning_history(&provider);
+        let assistant = &request["messages"][1];
+        assert!(assistant.get("reasoning_content").is_none());
+        assert_eq!(assistant["content"], serde_json::json!("ok"));
+        assert_eq!(assistant["tool_calls"][0]["id"], serde_json::json!("abc123xyz"));
+    }
+
+    #[test]
+    fn mistral_base_url_on_a_generic_provider_drops_reasoning_content() {
+        let provider = provider_with_base(Some("https://api.mistral.ai/v1"));
+        let request = request_for_reasoning_history(&provider);
+        assert!(request["messages"][1].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn other_providers_still_replay_reasoning_content() {
+        let provider = provider_with_base(Some("https://api.deepseek.com/v1"));
+        let request = request_for_reasoning_history(&provider);
+        assert_eq!(
+            request["messages"][1]["reasoning_content"],
+            serde_json::json!("step by step")
         );
     }
 
