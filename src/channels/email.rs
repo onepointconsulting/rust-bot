@@ -243,8 +243,10 @@ impl EmailChannel {
             if sender.trim().is_empty() {
                 continue;
             }
-            let allow_from = self.config.allow_from.clone();
-            if !allow_from.contains(&sender.to_string()) && !allow_from.contains(&"*".to_string()) {
+            if !Self::is_sender_allowed(&sender, &self.config.allow_from) {
+                log::warn!(
+                    "Email from {sender} ignored: sender is not in channels.email.allowFrom (add it, or use \"*\", to accept it)",
+                );
                 continue;
             }
             let (spf_pass, dkim_pass) = Self::check_authentication_results(&parsed);
@@ -352,6 +354,19 @@ impl EmailChannel {
         }
 
         Ok(())
+    }
+
+    /// Whether `sender` may talk to the bot according to `channels.email.allowFrom`.
+    ///
+    /// An entry of `"*"` allows everyone; otherwise the address must match an entry
+    /// exactly, ignoring ASCII case and surrounding whitespace (email addresses are
+    /// effectively case-insensitive in practice). An empty list allows nobody.
+    fn is_sender_allowed(sender: &str, allow_from: &[String]) -> bool {
+        let sender = sender.trim();
+        allow_from.iter().any(|entry| {
+            let entry = entry.trim();
+            entry == "*" || entry.eq_ignore_ascii_case(sender)
+        })
     }
 
     /// Inspect `Authentication-Results` headers for SPF/DKIM pass (or neutral).
@@ -890,6 +905,38 @@ mod tests {
     fn extract_body(raw: &str) -> String {
         let parsed = parse_mail(raw.as_bytes()).expect("test mail should parse");
         EmailChannel::extract_text_body(&parsed)
+    }
+
+    #[test]
+    fn sender_allowed_on_exact_and_case_insensitive_match() {
+        let allow_from = vec!["Gil.Fernandes@bkconnect.net".to_string()];
+        assert!(EmailChannel::is_sender_allowed(
+            "gil.fernandes@bkconnect.net",
+            &allow_from
+        ));
+        assert!(EmailChannel::is_sender_allowed(
+            " GIL.FERNANDES@bkconnect.net ",
+            &allow_from
+        ));
+    }
+
+    #[test]
+    fn sender_rejected_when_not_listed_or_list_empty() {
+        let allow_from = vec!["gil.fernandes@bkconnect.net".to_string()];
+        assert!(!EmailChannel::is_sender_allowed(
+            "someone@gmail.com",
+            &allow_from
+        ));
+        assert!(!EmailChannel::is_sender_allowed("someone@gmail.com", &[]));
+    }
+
+    #[test]
+    fn sender_allowed_with_wildcard() {
+        let allow_from = vec!["*".to_string()];
+        assert!(EmailChannel::is_sender_allowed(
+            "anyone@example.com",
+            &allow_from
+        ));
     }
 
     #[test]
