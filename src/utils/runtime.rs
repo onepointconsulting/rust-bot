@@ -29,6 +29,17 @@ pub const REPETITION_RECOVERY_PROMPT: &str = "Your previous reply was stopped an
 pub const REPETITION_STOPPED_MESSAGE: &str = "I stopped because my replies kept looping on the same text and recovery did not help. \
      The task is incomplete.";
 
+/// Sent after a reply spent the whole output-token budget on reasoning and produced neither
+/// an answer nor a tool call. Re-sending the same request would usually do the same again.
+pub const REASONING_BUDGET_RECOVERY_PROMPT: &str = "Your previous reply was discarded: it used the entire output token budget on reasoning \
+ and produced no answer and no tool call. The task is not complete. Do not redo that reasoning. \
+ Think briefly, then either call the tool for ONE concrete next step that produces new evidence, \
+ or give your answer now. If you were going in circles, choose a materially different approach.";
+
+/// Final message when replies kept exhausting the output budget on reasoning.
+pub const REASONING_BUDGET_STOPPED_MESSAGE: &str = "I stopped because my reasoning kept using up the whole output budget without reaching an answer, \
+     and recovery did not help. The task is incomplete.";
+
 pub const TRUNCATED_TOOL_CALL_RECOVERY_PROMPT: &str = "Your previous tool call was cut off because the output token limit was reached. \
  The tool was NOT executed — its arguments were incomplete. \
  Do not repeat the same large tool call. \
@@ -126,6 +137,11 @@ pub fn build_length_recovery_message() -> Value {
 /// Prompt the model to act after a looping generation was interrupted.
 pub fn build_repetition_recovery_message() -> Value {
     serde_json::json!({ "role": "user", "content": REPETITION_RECOVERY_PROMPT })
+}
+
+/// Prompt the model to act after a reply spent its whole budget on reasoning.
+pub fn build_reasoning_budget_recovery_message() -> Value {
+    serde_json::json!({ "role": "user", "content": REASONING_BUDGET_RECOVERY_PROMPT })
 }
 
 // ── repeated external lookup throttling ──────────────────────────────────────

@@ -558,6 +558,21 @@ pub fn apply_tool_hint(
     }
 }
 
+/// Whether streamed `delta` / `reasoning_delta` text for `active_turn_id`
+/// should still be shown.
+///
+/// Once the user has pressed Stop for a turn (`stopping_turn_id`), further
+/// streamed text for that turn is dropped: the gateway may still have a
+/// backlog of frames queued ahead of its `turn_aborted`, and rendering them
+/// makes Stop look as if it did nothing. A turn with a different id (the next
+/// one) renders normally, so a stale stop marker can never hide a new turn.
+pub fn should_render_stream_text(
+    active_turn_id: &str,
+    stopping_turn_id: Option<&str>,
+) -> bool {
+    stopping_turn_id != Some(active_turn_id)
+}
+
 /// Append a `reasoning_delta` event's text chunk onto the entry tracking
 /// `turn_id`, initializing an empty reasoning buffer on first use.
 pub fn apply_reasoning_delta(
@@ -2005,6 +2020,21 @@ mod tests {
             ToolStatusBucket::Done,
             "a narration note should render as static, not pulsing"
         );
+    }
+
+    #[test]
+    fn stream_text_renders_when_nothing_is_stopping() {
+        assert!(should_render_stream_text("turn-1", None));
+    }
+
+    #[test]
+    fn stream_text_is_dropped_for_the_turn_being_stopped() {
+        assert!(!should_render_stream_text("turn-1", Some("turn-1")));
+    }
+
+    #[test]
+    fn a_stale_stop_marker_never_hides_the_next_turn() {
+        assert!(should_render_stream_text("turn-2", Some("turn-1")));
     }
 
     #[test]

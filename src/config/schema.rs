@@ -380,6 +380,11 @@ fn default_agent_reasoning_replay_keep_recent() -> u32 {
 fn default_agent_current_turn_compaction() -> crate::agent::turn_compaction::CurrentTurnCompaction {
     crate::agent::turn_compaction::CurrentTurnCompaction::Off
 }
+/// The repetition guard is on unless a config turns it off: a looping reasoning model
+/// otherwise burns the whole output budget and is re-run verbatim.
+fn default_agent_repetition_guard() -> bool {
+    true
+}
 fn default_agent_repetition_threshold() -> u32 {
     crate::providers::generation_guard::DEFAULT_REPEAT_THRESHOLD as u32
 }
@@ -594,9 +599,12 @@ pub struct AgentsConfig {
 
     /// When `true`, a model reply that starts looping (the same long line repeated many
     /// times while streaming) is stopped, discarded and retried with a corrective prompt,
-    /// at most twice in a row. Off by default. Applies to OpenAI-compatible and Responses
+    /// at most twice in a row. On by default. Applies to OpenAI-compatible and Responses
     /// providers.
-    #[serde(alias = "repetition_guard", default)]
+    #[serde(
+        alias = "repetition_guard",
+        default = "default_agent_repetition_guard"
+    )]
     #[garde(skip)]
     pub repetition_guard: bool,
 
@@ -700,7 +708,7 @@ impl Default for AgentsConfig {
             max_tool_result_chars: default_agent_max_tool_result_chars(),
             reasoning_replay_keep_recent: default_agent_reasoning_replay_keep_recent(),
             current_turn_compaction: default_agent_current_turn_compaction(),
-            repetition_guard: false,
+            repetition_guard: default_agent_repetition_guard(),
             repetition_threshold: default_agent_repetition_threshold(),
             provider_retry_mode: default_agent_provider_retry_mode(),
             reasoning_effort: None,
@@ -3356,13 +3364,15 @@ mod tests {
     }
 
     #[test]
-    fn test_agents_config_repetition_guard_defaults_off_and_parses() {
+    fn test_agents_config_repetition_guard_defaults_on_and_parses() {
         let cfg: AgentsConfig = serde_json::from_str(r#"{"model": "mistral"}"#).unwrap();
-        assert!(!cfg.repetition_guard);
-        assert_eq!(cfg.repetition_threshold, 8);
-        let cfg: AgentsConfig =
-            serde_json::from_str(r#"{"repetitionGuard": true, "repetitionThreshold": 5}"#).unwrap();
         assert!(cfg.repetition_guard);
+        assert_eq!(cfg.repetition_threshold, 8);
+        assert!(AgentsConfig::default().repetition_guard);
+        let cfg: AgentsConfig =
+            serde_json::from_str(r#"{"repetitionGuard": false, "repetitionThreshold": 5}"#)
+                .unwrap();
+        assert!(!cfg.repetition_guard);
         assert_eq!(cfg.repetition_threshold, 5);
     }
 

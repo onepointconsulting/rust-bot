@@ -12,6 +12,7 @@ use crate::agent::circuit_breaker::{
 };
 use crate::agent::crash_points::crash_point;
 use crate::agent::hook::{AgentHook, AgentHookContext};
+use crate::agent::runaway_generation::{RUNAWAY_STOP_REASON, RunawayGeneration};
 use crate::agent::reasoning_replay::{
     DEFAULT_REASONING_KEEP_RECENT, exceeds_strip_threshold, model_requires_reasoning_replay,
     strip_stale_reasoning,
@@ -31,7 +32,6 @@ use crate::providers::base::{
     BoxedProgressCallback, BoxedStreamCallback, LLMProviderDyn, LLMResponse, LLMUsage,
     ToolCallRequest, is_unsupported_image_input_error,
 };
-use crate::providers::generation_guard::REPETITION_FINISH_REASON;
 use crate::session::journal::{JournalRecord, StepKind};
 use crate::session::keys::HIDDEN_HISTORY_KEY;
 use crate::utils::helpers::{
@@ -40,8 +40,7 @@ use crate::utils::helpers::{
 };
 
 use crate::utils::runtime::{
-    EMPTY_FINAL_RESPONSE_MESSAGE, REPETITION_STOPPED_MESSAGE, build_finalization_retry_message,
-    build_length_recovery_message, build_repetition_recovery_message,
+    EMPTY_FINAL_RESPONSE_MESSAGE, build_finalization_retry_message, build_length_recovery_message,
     build_truncated_tool_call_recovery_message, coerce_tool_execute_result, is_blank_text,
 };
 
@@ -1141,26 +1140,30 @@ impl AgentRunner {
             ctx.usage = response.usage;
             ctx.response = Some(response.clone());
 
-            // ── Looping generation ────────────────────────────────────────────
-            // The provider already dropped the stream and discarded the partial output.
-            if response.finish_reason == REPETITION_FINISH_REASON {
+            // ── Runaway generation (looping, or all budget spent on reasoning) ─
+            // The reply is discarded, never replayed and never re-sent verbatim: the same
+            // request would usually run away again.
+            if let Some(runaway) = RunawayGeneration::classify(&response) {
                 hook.on_stream_end(&mut ctx, true).await;
                 if repetition_recoveries < MAX_REPETITION_RECOVERIES {
                     log::warn!(
-                        "Looping generation interrupted; retrying with a corrective prompt ({}/{})",
+                        "{}; retrying with a corrective prompt ({}/{})",
+                        runaway.description(),
                         repetition_recoveries + 1,
                         MAX_REPETITION_RECOVERIES
                     );
-                    messages.push(build_repetition_recovery_message());
+                    messages.push(runaway.recovery_message());
                     repetition_recoveries += 1;
                     hook.after_iteration(&mut ctx).await;
                     continue;
                 }
-                stop_reason = "repetition_detected".to_string();
-                Self::append_final_message(&mut messages, Some(REPETITION_STOPPED_MESSAGE));
-                ctx.stop_reason = Some("repetition_detected".to_string());
+                log::warn!("{}; giving up after corrective retries", runaway.description());
+                let stopped_message = runaway.stopped_message();
+                stop_reason = RUNAWAY_STOP_REASON.to_string();
+                Self::append_final_message(&mut messages, Some(stopped_message));
+                ctx.stop_reason = Some(RUNAWAY_STOP_REASON.to_string());
                 hook.after_iteration(&mut ctx).await;
-                final_result_content = Some(REPETITION_STOPPED_MESSAGE.to_string());
+                final_result_content = Some(stopped_message.to_string());
                 exhausted = false;
                 break 'outer;
             }
@@ -1476,7 +1479,11 @@ mod tests {
     use crate::bus::events::OutboundMessage;
     use crate::providers::base::{GenerationSettings, LLMProviderDyn, LLMResponse};
     use crate::providers::registry::ProviderSpec;
-    use crate::utils::runtime::REPETITION_RECOVERY_PROMPT;
+    use crate::providers::generation_guard::REPETITION_FINISH_REASON;
+    use crate::utils::runtime::{
+        REASONING_BUDGET_RECOVERY_PROMPT, REASONING_BUDGET_STOPPED_MESSAGE,
+        REPETITION_RECOVERY_PROMPT, REPETITION_STOPPED_MESSAGE,
+    };
 
     fn unused_message_circuit_breaker() -> Arc<Mutex<MessageCircuitBreaker>> {
         Arc::new(Mutex::new(MessageCircuitBreaker::new(
@@ -4244,6 +4251,98 @@ mod tests {
             .filter(|message| message["content"] == REPETITION_RECOVERY_PROMPT)
             .count();
         assert_eq!(corrective_prompts, MAX_REPETITION_RECOVERIES);
+    }
+
+    /// A reply that spent the whole output budget on reasoning: cut by the token limit,
+    /// no visible text, no tool call.
+    fn reasoning_budget_exhausted_llm_response() -> LLMResponse {
+        LLMResponse {
+            finish_reason: "length".into(),
+            reasoning_content: Some("Let me look at `connect()` — no.\n\n".repeat(50)),
+            ..LLMResponse::default()
+        }
+    }
+
+    fn count_messages_with_content(result: &AgentRunResult, content: &str) -> usize {
+        result
+            .messages
+            .iter()
+            .filter(|message| message["content"] == content)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_blank_length_reply_is_retried_with_a_corrective_prompt_not_verbatim() {
+        let runner = AgentRunner::new(ScriptedProvider::new_boxed(vec![
+            reasoning_budget_exhausted_llm_response(),
+            text_llm_response("back on track"),
+        ]));
+
+        let result = runner.run(user_prompt_spec(5)).await;
+
+        assert_eq!(result.stop_reason, "completed");
+        assert_eq!(result.final_content.as_deref(), Some("back on track"));
+        assert_eq!(
+            count_messages_with_content(&result, REASONING_BUDGET_RECOVERY_PROMPT),
+            1
+        );
+        // The runaway reasoning is discarded, not replayed to the model.
+        let roles: Vec<&str> = result
+            .messages
+            .iter()
+            .filter_map(|message| message["role"].as_str())
+            .collect();
+        assert_eq!(roles, ["user", "user", "assistant"]);
+    }
+
+    #[tokio::test]
+    async fn repeated_blank_length_replies_end_the_turn_with_an_explicit_reason() {
+        let runner = AgentRunner::new(ScriptedProvider::new_boxed(vec![
+            reasoning_budget_exhausted_llm_response(),
+            reasoning_budget_exhausted_llm_response(),
+            reasoning_budget_exhausted_llm_response(),
+            text_llm_response("never reached"),
+        ]));
+
+        let result = runner.run(user_prompt_spec(10)).await;
+
+        assert_eq!(result.stop_reason, "repetition_detected");
+        assert_eq!(
+            result.final_content.as_deref(),
+            Some(REASONING_BUDGET_STOPPED_MESSAGE)
+        );
+        assert_eq!(
+            count_messages_with_content(&result, REASONING_BUDGET_RECOVERY_PROMPT),
+            MAX_REPETITION_RECOVERIES
+        );
+    }
+
+    #[tokio::test]
+    async fn a_length_reply_with_visible_text_still_uses_length_recovery() {
+        let truncated = LLMResponse {
+            finish_reason: "length".into(),
+            content: Some("The first half of the answer".into()),
+            ..LLMResponse::default()
+        };
+        let runner = AgentRunner::new(ScriptedProvider::new_boxed(vec![
+            truncated,
+            text_llm_response("and the second half"),
+        ]));
+
+        let result = runner.run(user_prompt_spec(5)).await;
+
+        assert_eq!(result.stop_reason, "completed");
+        assert_eq!(
+            count_messages_with_content(&result, REASONING_BUDGET_RECOVERY_PROMPT),
+            0
+        );
+        assert!(
+            result
+                .messages
+                .iter()
+                .any(|message| message["content"] == "The first half of the answer"),
+            "the partial answer is kept for the model to continue"
+        );
     }
 
     #[tokio::test]

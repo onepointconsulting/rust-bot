@@ -372,6 +372,11 @@ struct WsContext {
     /// whichever turn_id is recorded here rather than to anything parsed
     /// from the event's own payload.
     active_turn_id: RwSignal<Option<String>>,
+    /// The turn the user pressed Stop for, until the gateway confirms or
+    /// rejects the abort. Streamed text for it is dropped meanwhile (see
+    /// [`state::should_render_stream_text`]), so the transcript stops at once
+    /// even while a backlog of frames is still arriving.
+    stopping_turn_id: RwSignal<Option<String>>,
     chat_error: RwSignal<Option<String>>,
     /// 0-indexed count of reconnect attempts since the last successful
     /// connection, per the convention shared with
@@ -860,6 +865,7 @@ fn maybe_begin_next_stream_segment(ctx: &WsContext, turn_id: &str) {
 /// completion finds nothing to close, instead of stamping a finished answer as
 /// stopped. When the event does name a turn, it must be that same one.
 fn handle_turn_aborted(ctx: &WsContext, turn_id: Option<String>) {
+    ctx.stopping_turn_id.set(None);
     let Some(active_turn_id) = ctx.active_turn_id.get_untracked() else {
         return;
     };
@@ -1006,7 +1012,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             }
         }
         ServerEvent::Delta { text, .. } => {
-            if let Some(turn_id) = ctx.active_turn_id.get_untracked() {
+            if let Some(turn_id) = active_turn_rendering_stream_text(ctx) {
                 maybe_begin_next_stream_segment(ctx, &turn_id);
                 update_entries(ctx, |entries, index| {
                     state::apply_delta(entries, index, &turn_id, &text);
@@ -1022,7 +1028,7 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             handle_stream_end(ctx, text, resuming, merge_next);
         }
         ServerEvent::ReasoningDelta { text, .. } => {
-            if let Some(turn_id) = ctx.active_turn_id.get_untracked() {
+            if let Some(turn_id) = active_turn_rendering_stream_text(ctx) {
                 maybe_begin_next_stream_segment(ctx, &turn_id);
                 update_entries(ctx, |entries, index| {
                     state::apply_reasoning_delta(entries, index, &turn_id, &text);
@@ -1059,6 +1065,9 @@ fn dispatch_server_event(ctx: &WsContext, event: ServerEvent) {
             // gateway says *is* running.
             if detail == "turn_not_active" {
                 log::info!("abort ignored: {detail}");
+                // The abort was refused, so whatever is still streaming is
+                // real and must show again.
+                ctx.stopping_turn_id.set(None);
                 return;
             }
             // The question timed out, was cancelled or was answered elsewhere. Drop
@@ -2632,15 +2641,29 @@ fn page_is_localhost() -> bool {
 /// bubble then is the single source of truth. Closing it here instead would
 /// leave the transcript claiming the turn ended even when the abort came back
 /// rejected and the stream is in fact still running.
+///
+/// What it does do locally is stop *rendering* the turn's streamed text (see
+/// [`WsContext::stopping_turn_id`]): the bubble stays open until the gateway
+/// answers, but the transcript no longer grows while a backlog drains.
 fn request_abort_turn(ctx: &WsContext) {
     let Some(chat_id) = ctx.chat_id.get_untracked() else {
         return;
     };
+    let active_turn_id = ctx.active_turn_id.get_untracked();
+    ctx.stopping_turn_id.set(active_turn_id.clone());
     send_client_envelope(
         *ctx,
-        protocol::ClientEnvelope::abort_turn(chat_id, ctx.active_turn_id.get_untracked()),
+        protocol::ClientEnvelope::abort_turn(chat_id, active_turn_id),
         "Failed to encode the abort request.",
     );
+}
+
+/// The active turn's id when its streamed text should be rendered, or `None`
+/// when there is no active turn or the user has pressed Stop for it.
+fn active_turn_rendering_stream_text(ctx: &WsContext) -> Option<String> {
+    let turn_id = ctx.active_turn_id.get_untracked()?;
+    let stopping_turn_id = ctx.stopping_turn_id.get_untracked();
+    state::should_render_stream_text(&turn_id, stopping_turn_id.as_deref()).then_some(turn_id)
 }
 
 /// Answer the open approval card. Not optimistic, like
@@ -3085,6 +3108,7 @@ pub fn App() -> impl IntoView {
         RwSignal::new(BrowserLocalStorage::get::<bool>(SIDEBAR_OPEN_STORAGE_KEY).unwrap_or(false));
     let pending_attach = RwSignal::new(None::<String>);
     let split_stream_on_next_delta = RwSignal::new(false);
+    let stopping_turn_id = RwSignal::new(None::<String>);
     let model_presets = RwSignal::new(Vec::<String>::new());
     let model_preset = RwSignal::new("default".to_string());
     let agent_mode = RwSignal::new("standard".to_string());
@@ -3135,6 +3159,7 @@ pub fn App() -> impl IntoView {
         next_id,
         turn_index,
         active_turn_id,
+        stopping_turn_id,
         chat_error,
         reconnect_attempt,
         reconnect_exhausted,
@@ -3660,6 +3685,14 @@ pub fn App() -> impl IntoView {
                     on_delete_session=on_delete_session
                     on_clear_session=on_clear_session
                     on_abort_turn=on_abort_turn
+                    stopping=Signal::derive(move || {
+                        active_turn_id.get().is_some_and(|turn_id| {
+                            !state::should_render_stream_text(
+                                &turn_id,
+                                stopping_turn_id.get().as_deref(),
+                            )
+                        })
+                    })
                     background_agents=Signal::derive(move || background_agents.get())
                     working_on_results=Signal::derive(move || working_on_results.get())
                     background_hint=Signal::derive(move || background_hint.get())

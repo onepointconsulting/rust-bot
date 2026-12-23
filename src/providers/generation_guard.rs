@@ -52,7 +52,7 @@ pub struct GuardSettings {
 }
 
 impl GuardSettings {
-    /// Guard switched off (the default).
+    /// Guard switched off. Used until [`configure`] runs (the config default turns it on).
     pub const DISABLED: Self = Self {
         enabled: false,
         repeat_threshold: DEFAULT_REPEAT_THRESHOLD,
@@ -359,6 +359,16 @@ mod tests {
         });
         assert!(tripped.is_some());
         assert!(lines_seen <= DEFAULT_REPEAT_THRESHOLD * cycle.len());
+    }
+
+    #[test]
+    fn real_reasoning_loop_from_a_custom_provider_log_is_caught_early() {
+        // DeepSeek-V4.1-Flash looped on this paragraph ~3,000 times until the 32,768-token
+        // output cap. Paragraphs are separated by blank lines, which must not hide the loop.
+        let paragraph = "Let me look at the `kuzzle-sdk` `Kuzzle.js` `connect()` — no.\n\n";
+        let mut detector = RepetitionDetector::new(DEFAULT_REPEAT_THRESHOLD);
+        let paragraphs_until_trip = (1..=100).find(|_| detector.push(paragraph).is_some());
+        assert_eq!(paragraphs_until_trip, Some(DEFAULT_REPEAT_THRESHOLD));
     }
 
     #[test]

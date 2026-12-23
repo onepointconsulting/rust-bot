@@ -718,6 +718,12 @@ pub fn ChatInput(
     draft: RwSignal<String>,
     on_send: impl Fn(OutgoingMessage) + 'static + Copy,
     #[prop(optional)] on_abort: Option<Callback<()>>,
+    /// True once Stop has been pressed and the caller is waiting for the
+    /// backend to confirm. The Stop button then reads "Stopping…" and is
+    /// disabled, so a second click is not mistaken for "Stop did nothing".
+    /// Omitted means the button never shows that state.
+    #[prop(into, optional)]
+    stopping: Option<Signal<bool>>,
     /// When supplied, Enter/Send while `pending` hands the message to this
     /// callback instead of being ignored. It returns whether the message was
     /// accepted; on `false` (queue full) the draft is kept and `queue_full_hint`
@@ -861,6 +867,7 @@ pub fn ChatInput(
 
     let can_abort = on_abort.is_some();
     let show_stop_button = move || can_abort && pending.get();
+    let is_stopping = move || stopping.is_some_and(|stopping| stopping.get());
 
     let composer_class = move || {
         if drag_over.get() {
@@ -1026,7 +1033,8 @@ pub fn ChatInput(
                         type="button"
                         aria-label="Stop generating"
                         title="Stop generating"
-                        class="flex items-center gap-1.5 rounded-full bg-slate-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-900"
+                        disabled=is_stopping
+                        class="flex items-center gap-1.5 rounded-full bg-slate-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-900 disabled:cursor-wait disabled:opacity-60"
                         on:click=move |_| {
                             if let Some(on_abort) = on_abort {
                                 on_abort.run(());
@@ -1034,7 +1042,7 @@ pub fn ChatInput(
                         }
                     >
                         <span class="h-2.5 w-2.5 rounded-sm bg-white" aria-hidden="true"></span>
-                        "Stop"
+                        {move || if is_stopping() { "Stopping…" } else { "Stop" }}
                     </button>
                 </Show>
             </form>

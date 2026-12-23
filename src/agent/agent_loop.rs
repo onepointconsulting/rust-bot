@@ -20,6 +20,7 @@ use crate::agent::background_activity::ActivityKind;
 use crate::agent::checkpoint_payload;
 use crate::agent::circuit_breaker::CIRCUIT_BREAKER_STOP_REASON;
 use crate::agent::context::{ContextBuilder, DEFAULT_CURRENT_ROLE};
+use crate::agent::delta_coalescer::DeltaCoalescer;
 use crate::agent::crash_points::crash_point;
 use crate::agent::hook::{AgentHook, AgentHookContext, LoopHookChain, combine_revocations};
 use crate::agent::memory::MessageBuilder;
@@ -129,6 +130,9 @@ pub struct LoopHook {
     chat_id: String,
     message_id: Option<String>,
     stream_buf: Mutex<String>,
+    /// Batches reasoning deltas so a fast reasoning stream does not flood the channel
+    /// with one frame per token.
+    reasoning_coalescer: Mutex<DeltaCoalescer>,
 }
 
 impl LoopHook {
@@ -168,6 +172,28 @@ impl LoopHook {
             chat_id: chat_id.into(),
             message_id,
             stream_buf: Mutex::new(String::new()),
+            reasoning_coalescer: Mutex::new(DeltaCoalescer::default()),
+        }
+    }
+
+    /// Send reasoning text to the progress callback, if there is one.
+    async fn emit_reasoning_delta(&self, text: String) {
+        if let Some(on_progress) = &self.on_progress {
+            on_progress(text, ProgressKind::ReasoningDelta).await;
+        }
+    }
+
+    /// Send any reasoning text the coalescer is still holding back. Called before
+    /// anything that must come after the reasoning: its end marker, visible content, or
+    /// the end of the stream.
+    async fn flush_reasoning(&self) {
+        let held_back = self
+            .reasoning_coalescer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush();
+        if let Some(text) = held_back {
+            self.emit_reasoning_delta(text).await;
         }
     }
 }
@@ -383,6 +409,7 @@ impl AgentHook for LoopHook {
     }
 
     async fn on_stream(&self, _ctx: &mut AgentHookContext, delta: &str) {
+        self.flush_reasoning().await;
         let incremental = {
             let mut buf = self.stream_buf.lock().unwrap_or_else(|e| e.into_inner());
             let prev_clean = strip_think(&buf);
@@ -399,6 +426,7 @@ impl AgentHook for LoopHook {
     }
 
     async fn on_stream_end(&self, _ctx: &mut AgentHookContext, resuming: bool) {
+        self.flush_reasoning().await;
         if let Some(on_stream_end) = &self.on_stream_end {
             on_stream_end(resuming).await;
         }
@@ -407,12 +435,18 @@ impl AgentHook for LoopHook {
     }
 
     async fn on_reasoning_delta(&self, _ctx: &mut AgentHookContext, delta: &str) {
-        if let Some(on_progress) = &self.on_progress {
-            on_progress(delta.to_string(), ProgressKind::ReasoningDelta).await;
+        let ready = self
+            .reasoning_coalescer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(delta, Instant::now());
+        if let Some(text) = ready {
+            self.emit_reasoning_delta(text).await;
         }
     }
 
     async fn on_reasoning_end(&self, _ctx: &mut AgentHookContext) {
+        self.flush_reasoning().await;
         if let Some(on_progress) = &self.on_progress {
             on_progress(String::new(), ProgressKind::ReasoningEnd).await;
         }
@@ -3690,6 +3724,87 @@ mod tests {
             vec![
                 "primary:finalize_content".to_string(),
                 "extra:finalize_content".to_string(),
+            ]
+        );
+    }
+
+    // ── LoopHook reasoning coalescing ────────────────────────────────────────
+
+    /// What a recording `LoopHook`'s callbacks were given, in order.
+    type RecordedHookOutput = Arc<Mutex<Vec<(ProgressKind, String)>>>;
+
+    /// A `LoopHook` whose progress and stream callbacks record what they are given.
+    fn recording_loop_hook() -> (LoopHook, RecordedHookOutput) {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let progress_sink = Arc::clone(&recorded);
+        let on_progress: ProgressCallback = Arc::new(move |text, kind| {
+            progress_sink.lock().unwrap().push((kind, text));
+            Box::pin(async {})
+        });
+        let stream_sink = Arc::clone(&recorded);
+        let on_stream: StreamCallback = Arc::new(move |text| {
+            stream_sink.lock().unwrap().push((ProgressKind::Plain, text));
+            Box::pin(async {})
+        });
+        let hook = LoopHook::new(
+            make_save_turn_loop(16_000),
+            Some(on_progress),
+            Some(on_stream),
+            None,
+        );
+        (hook, recorded)
+    }
+
+    #[tokio::test]
+    async fn loop_hook_batches_a_burst_of_reasoning_deltas() {
+        let (hook, recorded) = recording_loop_hook();
+        let mut ctx = make_ctx();
+        let deltas: Vec<String> = (0..50).map(|index| format!("step {index}. ")).collect();
+
+        for delta in &deltas {
+            hook.on_reasoning_delta(&mut ctx, delta).await;
+        }
+        hook.on_reasoning_end(&mut ctx).await;
+
+        let recorded = recorded.lock().unwrap();
+        let reasoning_chunks: Vec<&str> = recorded
+            .iter()
+            .filter(|(kind, _)| *kind == ProgressKind::ReasoningDelta)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert!(
+            reasoning_chunks.len() < deltas.len() / 5,
+            "a burst should be batched, got {} chunks",
+            reasoning_chunks.len()
+        );
+        assert_eq!(reasoning_chunks.concat(), deltas.concat());
+        assert_eq!(
+            recorded.last().map(|(kind, _)| *kind),
+            Some(ProgressKind::ReasoningEnd),
+            "held-back reasoning is sent before the end marker"
+        );
+    }
+
+    #[tokio::test]
+    async fn loop_hook_sends_held_back_reasoning_before_visible_content() {
+        let (hook, recorded) = recording_loop_hook();
+        let mut ctx = make_ctx();
+
+        hook.on_reasoning_delta(&mut ctx, "first thought ").await;
+        hook.on_reasoning_delta(&mut ctx, "second thought").await;
+        hook.on_stream(&mut ctx, "The answer").await;
+
+        let recorded = recorded.lock().unwrap();
+        let kinds_and_text: Vec<(ProgressKind, &str)> = recorded
+            .iter()
+            .map(|(kind, text)| (*kind, text.as_str()))
+            .collect();
+        assert_eq!(
+            kinds_and_text,
+            [
+                (ProgressKind::ReasoningDelta, "first thought "),
+                (ProgressKind::ReasoningDelta, "second thought"),
+                (ProgressKind::Plain, "The answer"),
             ]
         );
     }

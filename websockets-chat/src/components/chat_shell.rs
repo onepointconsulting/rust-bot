@@ -131,6 +131,8 @@ pub fn ChatShell(
     on_delete_session: impl Fn(String) + 'static + Send + Sync + Copy,
     on_clear_session: impl Fn(String) + 'static + Send + Sync + Copy,
     on_abort_turn: impl Fn() + 'static + Send + Sync + Copy,
+    /// True while a Stop is waiting for the gateway's answer.
+    #[prop(into)] stopping: Signal<bool>,
     #[prop(into)] background_agents: Signal<usize>,
     #[prop(into)] working_on_results: Signal<bool>,
     #[prop(into)] background_hint: Signal<Option<String>>,
@@ -381,6 +383,7 @@ pub fn ChatShell(
                         on_send=on_send
                         on_queue=on_queue
                         on_abort=Callback::new(move |()| on_abort_turn())
+                        stopping=stopping
                         model_presets=model_presets
                         selected_model_preset=selected_model_preset
                         on_select_model_preset=Callback::new(move |name| on_select_model_preset(name))
